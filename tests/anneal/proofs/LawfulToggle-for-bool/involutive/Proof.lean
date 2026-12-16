@@ -1,7 +1,6 @@
 module
 prelude
 public import Expected
-import Init
 import Anneal.MirWp
 
 /-! The law `involutive` of `LawfulToggle` for `bool`: `<bool as LawfulToggle>::involutive` returns
@@ -34,7 +33,8 @@ private theorem args_bool {args : List Val} (h : checkArgsMatch args [.bool] = t
   match args, h with
   | [v], h =>
     have hv : checkVal v .bool = true := by simpa [checkArgsMatch] using h
-    obtain ⟨b, rfl⟩ := checkVal_bool hv
+    have ⟨b, hb⟩ := checkVal_bool hv
+    subst hb
     exact ⟨b, rfl⟩
   | [], h => simp [checkArgsMatch] at h
   | _ :: _ :: _, h => simp [checkArgsMatch] at h
@@ -45,8 +45,10 @@ private theorem args_bool2 {args : List Val} (h : checkArgsMatch args [.bool, .b
   match args, h with
   | [v, w], h =>
     simp [checkArgsMatch] at h
-    obtain ⟨a, rfl⟩ := checkVal_bool h.1
-    obtain ⟨b, rfl⟩ := checkVal_bool h.2
+    have ⟨a, ha⟩ := checkVal_bool h.1
+    subst ha
+    have ⟨b, hb⟩ := checkVal_bool h.2
+    subst hb
     exact ⟨a, b, rfl⟩
   | [], h => simp [checkArgsMatch] at h
   | [_], h => simp [checkArgsMatch] at h
@@ -84,23 +86,27 @@ public theorem verify : Expected.claim := by
       have same : Captured.body_0 = body := Option.some.inj found
       subst body
       refine ⟨found, rfl, fun args valid _ => ?_⟩
-      obtain ⟨b, rfl⟩ := args_bool valid
+      have ⟨b, hb⟩ := args_bool valid
+      subst hb
       exact (of_exec (involutive b)).1
     | 1, found =>
       have same : Captured.body_1 = body := Option.some.inj found
       subst body
       refine ⟨found, rfl, fun args valid _ => ?_⟩
-      obtain ⟨b, rfl⟩ := args_bool valid
+      have ⟨b, hb⟩ := args_bool valid
+      subst hb
       exact (of_exec (toggle b)).1
     | 2, found =>
       have same : Captured.body_2 = body := Option.some.inj found
       subst body
       refine ⟨found, rfl, fun args valid _ => ?_⟩
-      obtain ⟨a, b, rfl⟩ := args_bool2 valid
+      have ⟨a, b, hargs⟩ := args_bool2 valid
+      subst hargs
       exact (of_exec (same a b)).1
     | _ + 3, found => cases found
   · refine ⟨Captured.body_0, rfl, fun args valid => ?_⟩
-    obtain ⟨b, rfl⟩ := args_bool valid
+    have ⟨b, hb⟩ := args_bool valid
+    subst hb
     have ⟨wf, terminates, post⟩ := of_exec (involutive b)
     exact ⟨⟨wf, fun o behavior => ⟨_, post o behavior⟩⟩, terminates⟩
 
