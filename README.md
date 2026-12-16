@@ -75,6 +75,28 @@ my-crate = "lean/proofs/MyCrate"
 The name of a proof directory is the name of its Lean library (by default the crate name in
 CamelCase). Its modules import the extraction as `<Lib>.Gen.Funs`.
 
+## The Anneal backend
+
+With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the laws on the
+semantics of the crate's MIR instead of an Aeneas extraction:
+
+```toml
+backend = "anneal"
+release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
+anneal = []                  # extra options of cargo anneal verify
+
+[proofs]
+my-crate = "proofs"
+```
+
+Each law of each implementation is one Anneal unit: the law instantiated for the implementing type
+(`--instantiate`). `extract` writes its specification, that the law returns `true` and does not
+diverge on every valid argument list, and an open `<proofs>/<Trait>-for-<Type>/<law>/Proof.lean`.
+`prove` runs `cargo anneal verify` on each and keeps its receipt and artifacts in the output
+directory. The laws are the provided methods of the trait that return `bool`. Anneal checks only
+crates without dependencies on x86-64 Linux, within its supported subset of Rust, so the trait
+and its implementations must be in the same crate.
+
 ## Requirements
 
 Python 3.11+ on Unix, Git, the workspace's Rust toolchain, and elan with the Lean version in
@@ -88,11 +110,15 @@ documented crate. Lake fetches the pinned Aeneas library and Mathlib once into
 `tests/aeneas` is a workspace with a parent library, which states the law of `LawfulToggle`, and
 a child library, which implements it for `Switch`, with the Lean proof in `proofs/`. The tests
 run `cargo lawful` on copies of it: the law is proved, only the child is discovered, and a child
-that breaks the law fails.
+that breaks the law fails. `tests/anneal` is the same law with the parent and the child as two
+modules of one crate, for the Anneal backend; its tests are skipped without `cargo-anneal`.
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
+
+The workflow in `.github/workflows/tests.yml` runs both on Linux with `sh tests/ci.sh aeneas`
+and `sh tests/ci.sh anneal`, which install the tools they need.
 
 ## Trusted base
 
