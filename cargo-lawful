@@ -20,7 +20,10 @@ import tomllib  # noqa: E402
 BUNDLE = Path(__file__).resolve().parent
 CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
-KEYS = {"backend", "release", "charon", "aeneas", "anneal", "features", "models", "proofs"}
+# The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
+# behavior its configuration and proofs expect.
+VERSION = "0.1.0"
+KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models", "proofs"}
 BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
@@ -196,6 +199,9 @@ def config(root):
     unknown = set(cfg) - KEYS
     if unknown:
         raise ValueError(f"unknown keys in {CONFIG}: {sorted(unknown)}")
+    if cfg.get("version") != VERSION:
+        raise ValueError(f"{CONFIG} names cargo lawful version {cfg.get('version')!r}, "
+                         f"this is {VERSION}: set version = \"{VERSION}\" or use that version")
     cfg.setdefault("backend", "aeneas")
     if cfg["backend"] not in BACKENDS:
         raise ValueError(f"{CONFIG}: backend must be one of {list(BACKENDS)}")
@@ -781,6 +787,7 @@ def pipeline(action, root, out, cfg, selected, metadata):
 
 def main():
     parser = argparse.ArgumentParser(prog="cargo lawful", description=__doc__)
+    parser.add_argument("--version", action="version", version=f"cargo lawful {VERSION}")
     parser.add_argument("action", choices=["track-claims", "status", "extract", "prove", "check"])
     parser.add_argument("-p", "--package", action="append",
                         help="a workspace package (repeatable); default: the whole workspace")
