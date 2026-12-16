@@ -1,0 +1,49 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  aeneas:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/hax
+            ~/.cache/cargo-lawful
+            ~/.elan
+          key: aeneas-${{ hashFiles('tests/aeneas/lawful.toml', 'lean/lake-manifest.json', 'lean/lean-toolchain') }}
+      - run: sh tests/ci.sh aeneas
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aeneas
+          path: ci-out
+          if-no-files-found: ignore
+
+  anneal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-anneal
+          key: cargo-anneal-${{ hashFiles('tests/anneal/lawful.toml') }}
+      - run: sh tests/ci.sh anneal
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: anneal
+          path: ci-out
+          if-no-files-found: ignore
