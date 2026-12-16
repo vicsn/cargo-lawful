@@ -339,6 +339,14 @@ def extract(root, out, cfg, package, entry):
     return fingerprint(target, files(target))
 
 
+def packages_dir():
+    """Where Lake keeps the checker's dependencies (Aeneas, Mathlib), shared by every workspace
+    and keyed by the checker's manifest, so that each is fetched and built once."""
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    key = hashlib.sha256((CHECKER / "lake-manifest.json").read_bytes()).hexdigest()[:16]
+    return cache / "cargo-lawful" / "lake" / key / "packages"
+
+
 def project(root, out, cfg, entries):
     """Assemble the Lake project: the bundled checker, the models, each package's proofs and
     fresh extraction, and a root module per package that runs #check_lawful."""
@@ -369,7 +377,8 @@ def project(root, out, cfg, entries):
             "import LawfulCheck.Roster\n"
             + "".join(f"import {m}\n" for m in imports)
             + f"\n#lawful_roster {entry['crate']}\n#check_lawful {entry['crate']}\n")
-    lakefile = ['name = "lawful"', f"defaultTargets = {json.dumps(libs)}", ""]
+    lakefile = ['name = "lawful"', f"defaultTargets = {json.dumps(libs)}",
+                f"packagesDir = {json.dumps(str(packages_dir()))}", ""]
     for name, path in requires:
         lakefile += ["[[require]]", f'name = "{name}"', f'path = "{path}"', ""]
     for lib in libs:
@@ -383,9 +392,9 @@ def project(root, out, cfg, entries):
 ROSTER = re.compile(r"lawful roster: (\[.*\])")
 
 
-def roster(lean, entry):
+def roster(lean, entry, verb="Scaffolding"):
     """The implementations and laws that #check_lawful will require, from the extraction."""
-    progress = Progress("Scaffolding")
+    progress = Progress(verb)
     run(lean, "lake", "build", "LawfulCheck.Roster", f"{entry['lib']}.Gen.Funs",
         progress=progress)
     progress.clear()
@@ -429,8 +438,21 @@ def prove(root, out, cfg, entries):
         r"^(?:error|warning: .*declaration uses .sorry).*(?:\n(?![✔✖⣿]|info:|warning:|error:|Build ).*)*",
         output, re.M))
     # One line per implementation, from the roster the root module prints before #check_lawful.
+    # When a proof module fails to build, the root module does not run: take the roster from the
+    # extraction, and blame the implementations named in the files with errors.
+    found_all = [i for m in ROSTER.findall(output) for i in json.loads(m)]
+    blame = errors
+    if failed and not found_all:
+        for entry in entries:
+            try:
+                found_all += roster(lean, entry, verb="Proving")
+            except ValueError:
+                pass
+        for path in set(re.findall(r"^error: ([^:\n]+\.lean):\d+", output, re.M)):
+            if (lean / path).is_file():
+                blame += "\n" + (lean / path).read_text()
     listed = set()
-    for found in (i for m in ROSTER.findall(output) for i in json.loads(m)):
+    for found in found_all:
         inst = found["instance"]
         if not found["laws"] or inst in listed:
             continue
@@ -440,7 +462,7 @@ def prove(root, out, cfg, entries):
         line = f"{trait} for {for_type}"
         if not failed:
             status("Proved", line)
-        elif inst in errors:
+        elif inst in blame:
             status("Failed", line, "1;31")
         else:
             status("Unchecked", line, "1;33")

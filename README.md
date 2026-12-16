@@ -79,8 +79,20 @@ CamelCase). Its modules import the extraction as `<Lib>.Gen.Funs`.
 
 Python 3.11+ on Unix, Git, the workspace's Rust toolchain, and elan with the Lean version in
 `lean/lean-toolchain`. Discovery uses private rustdoc JSON with `RUSTC_BOOTSTRAP` scoped to the
-documented crate. Lake fetches the pinned Aeneas library. Charon and Aeneas come from
+documented crate. Lake fetches the pinned Aeneas library and Mathlib once into
+`~/.cache/cargo-lawful/lake/`, shared by every workspace. Charon and Aeneas come from
 `~/.cache/hax/tools/aeneas/<release>/`, or set `CHARON` and `AENEAS` to their paths.
+
+## Tests
+
+`tests/aeneas` is a workspace with a parent library, which states the law of `LawfulToggle`, and
+a child library, which implements it for `Switch`, with the Lean proof in `proofs/`. The tests
+run `cargo lawful` on copies of it: the law is proved, only the child is discovered, and a child
+that breaks the law fails.
+
+```sh
+python3 -m unittest discover -s tests -v
+```
 
 ## Trusted base
 

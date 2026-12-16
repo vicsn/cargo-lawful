@@ -1,0 +1,8 @@
+# The vicsn/aeneas build whose Charon and Aeneas extract the crates.
+release = "build-20db1d0"
+# Extract the law, which the parent library provides.
+charon = ["--include=parent::*"]
+aeneas = []
+
+[proofs]
+child = "proofs/Child"
