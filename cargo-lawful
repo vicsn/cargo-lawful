@@ -22,7 +22,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models", "proofs"}
 BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production

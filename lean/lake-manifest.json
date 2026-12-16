@@ -7,10 +7,10 @@
    "type": "git",
    "subDir": "backends/lean",
    "scope": "",
-   "rev": "37d5f6933cff797a80ebc93235106574d6f0cc77",
+   "rev": "483ac976ea039a5287fff158acb5a2570a43af78",
    "name": "aeneas",
    "manifestFile": "lake-manifest.json",
-   "inputRev": "37d5f6933cff797a80ebc93235106574d6f0cc77",
+   "inputRev": "483ac976ea039a5287fff158acb5a2570a43af78",
    "inherited": false,
    "configFile": "lakefile.lean"
   },

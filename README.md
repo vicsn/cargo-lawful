@@ -51,7 +51,7 @@ them matches the fresh extraction.
 
 ```toml
 # The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.1.0"
+version = "0.2.0"
 # The vicsn/aeneas build whose Charon and Aeneas extract the crates.
 release = "build-20db1d0"
 # Options of Charon, with full crate names (no crate::).
@@ -83,7 +83,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.1.0"
+version = "0.2.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
