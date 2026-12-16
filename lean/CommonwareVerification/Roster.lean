@@ -2,9 +2,9 @@ import CommonwareVerification.Check
 
 /-! # `#lawful_roster`
 
-Prints, as one line of JSON, every implementation of a lawful trait under a namespace and the laws
-`#check_lawful` requires of it, in the order `#check_lawful` checks them. `cargo lawful` writes the
-`holds` theorems of new proofs from it. It checks nothing.
+Logs, as one line of JSON after `lawful roster: `, every implementation of a lawful trait under
+a namespace and the laws `#check_lawful` requires of it. `cargo lawful` writes the `holds`
+theorems of new proofs from it, and reports each implementation. It checks nothing.
 -/
 
 open Lean Meta Elab Command
@@ -24,6 +24,6 @@ elab "#lawful_roster " ns:ident : command => do
       ("instance", toJson inst.toString),
       ("trait", toJson T.toString),
       ("laws", toJson (laws.map (·.toString)))]
-  IO.println (Json.arr entries).compress
+  logInfo m!"lawful roster: {(Json.arr entries).compress}"
 
 end ClaimCheck

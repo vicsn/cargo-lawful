@@ -37,10 +37,11 @@ cargo lawful check -p crate   # only the given packages (repeatable)
   failure.
 
 Each command accepts `--output-dir PATH` for a dedicated empty or previously initialized
-directory. The default is Cargo's target directory plus `lawful/`. Stdout contains JSON on success.
-Stderr shows one line per step and what `#check_lawful` checked. The output of Cargo, Charon,
-Aeneas and Lake goes to `lawful.log` in the output directory; a failing step also prints its last
-lines or the Lean errors. `-v` shows all of it. When a package's proofs live in the repository, `extract` reports
+directory. The default is Cargo's target directory plus `lawful/`. Stderr shows a progress bar for each
+step on a terminal, then one line per implementation: `Proved LawfulBlock for <type>`, or
+`Failed` when `#check_lawful` rejects it. The output of Cargo, Charon, Aeneas and Lake goes to
+`lawful.log` in the output directory; a failing step also prints its last lines or the Lean
+errors. `-v` shows all of it, and `--json` prints the result as JSON on stdout. When a package's proofs live in the repository, `extract` reports
 whether a committed `Gen/` beside them matches the fresh extraction.
 
 ## Configuration
