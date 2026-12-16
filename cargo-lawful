@@ -514,7 +514,7 @@ namespace Spec
 open Trusted.MirAst Trusted.MirSemantics
 
 /-- Rust's `true`. -/
-def rustTrue : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 1⟩
+def rustTrue : Val := .bool true
 
 /-- A normal return of `true`. -/
 def returnsTrue (outcome : TerminalOut) : Prop :=
