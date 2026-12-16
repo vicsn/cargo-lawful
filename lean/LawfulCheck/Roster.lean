@@ -1,4 +1,4 @@
-import CommonwareVerification.Check
+import LawfulCheck.Check
 
 /-! # `#lawful_roster`
 

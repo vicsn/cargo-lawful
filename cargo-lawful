@@ -24,7 +24,7 @@ KEYS = {"release", "charon", "aeneas", "features", "models", "proofs"}
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
 AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
-          "-extra-includes", "CommonwareVerification.Prelude", "-filter-trait-methods"]
+          "-extra-includes", "LawfulCheck.Prelude", "-filter-trait-methods"]
 IGNORED = {".git", ".lake", "target", "__pycache__"}
 
 
@@ -346,7 +346,7 @@ def project(root, out, cfg, entries):
     lean.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(CHECKER / "lean-toolchain", lean / "lean-toolchain")
     copytree(CHECKER, lean / "checker")
-    requires = [("commonware_verification", "checker")]
+    requires = [("lawful_check", "checker")]
     if "models" in cfg:
         models = root / cfg["models"]
         copytree(models, lean / "models")
@@ -365,8 +365,8 @@ def project(root, out, cfg, entries):
         imports = sorted({".".join((lib, *p.relative_to(modules).with_suffix("").parts))
                           for p in modules.rglob("*.lean")})
         (lean / f"{lib}.lean").write_text(
-            "-- Written by cargo lawful.\nimport CommonwareVerification.Check\n"
-            "import CommonwareVerification.Roster\n"
+            "-- Written by cargo lawful.\nimport LawfulCheck.Check\n"
+            "import LawfulCheck.Roster\n"
             + "".join(f"import {m}\n" for m in imports)
             + f"\n#lawful_roster {entry['crate']}\n#check_lawful {entry['crate']}\n")
     lakefile = ['name = "lawful"', f"defaultTargets = {json.dumps(libs)}", ""]
@@ -386,11 +386,11 @@ ROSTER = re.compile(r"lawful roster: (\[.*\])")
 def roster(lean, entry):
     """The implementations and laws that #check_lawful will require, from the extraction."""
     progress = Progress("Scaffolding")
-    run(lean, "lake", "build", "CommonwareVerification.Roster", f"{entry['lib']}.Gen.Funs",
+    run(lean, "lake", "build", "LawfulCheck.Roster", f"{entry['lib']}.Gen.Funs",
         progress=progress)
     progress.clear()
     script = lean / f"Roster{entry['lib']}.lean"
-    script.write_text(f"import CommonwareVerification.Roster\nimport {entry['lib']}.Gen.Funs\n"
+    script.write_text(f"import LawfulCheck.Roster\nimport {entry['lib']}.Gen.Funs\n"
                       f"#lawful_roster {entry['crate']}\n")
     try:
         output = run(lean, "lake", "env", "lean", script.name, capture=True)
@@ -404,7 +404,7 @@ def scaffold(root, out, cfg, entry):
     proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
     (out / "empty").mkdir(exist_ok=True)
     lean = project(root, out, cfg, [dict(entry, proofs=str(out / "empty"))])
-    lines = ["import CommonwareVerification.Check", f"import {entry['lib']}.Gen.Funs", "",
+    lines = ["import LawfulCheck.Check", f"import {entry['lib']}.Gen.Funs", "",
              "-- Written by cargo lawful: prove each law, replacing skip.", ""]
     for found in roster(lean, entry):
         inst = found["instance"]

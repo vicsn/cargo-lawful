@@ -123,7 +123,7 @@
    "configFile": "lakefile.toml"
   }
  ],
- "name": "commonware_verification",
+ "name": "lawful_check",
  "lakeDir": ".lake",
  "fixedToolchain": false
 }

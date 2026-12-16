@@ -7,8 +7,8 @@ implementation.
 A lawful trait is a Rust trait whose name starts with `Lawful`. Its laws are its provided methods
 that return `bool` and that no other provided method calls: each returns `true` on every input
 exactly when its property holds of the implementing type. An implementation supplies the required
-methods and must not override a law. The trait may live in any crate, such as
-`commonware_consensus::formal::LawfulBlock`; the implementations must be in the workspace.
+methods and must not override a law. The trait may live in any crate, including a dependency;
+the implementations must be in the workspace.
 
 ```sh
 chmod +x cargo-lawful
@@ -37,12 +37,13 @@ cargo lawful check -p crate   # only the given packages (repeatable)
   failure.
 
 Each command accepts `--output-dir PATH` for a dedicated empty or previously initialized
-directory. The default is Cargo's target directory plus `lawful/`. Stderr shows a progress bar for each
-step on a terminal, then one line per implementation: `Proved LawfulBlock for <type>`, or
+directory. The default is Cargo's target directory plus `lawful/`. Stderr shows a progress bar
+for each step on a terminal, then one line per implementation: `Proved <trait> for <type>`, or
 `Failed` when `#check_lawful` rejects it. The output of Cargo, Charon, Aeneas and Lake goes to
 `lawful.log` in the output directory; a failing step also prints its last lines or the Lean
-errors. `-v` shows all of it, and `--json` prints the result as JSON on stdout. When a package's proofs live in the repository, `extract` reports
-whether a committed `Gen/` beside them matches the fresh extraction.
+errors. `-v` shows all of it, and `--json` prints the result as JSON on stdout. When a
+package's proofs live in the repository, `extract` reports whether a committed `Gen/` beside
+them matches the fresh extraction.
 
 ## Configuration
 
@@ -53,22 +54,22 @@ whether a committed `Gen/` beside them matches the fresh extraction.
 release = "build-20db1d0"
 # Options of Charon, with full crate names (no crate::).
 charon = [
-  "--include=alloy_rlp::*",
-  "--opaque=tempo_primitives::*",
+  "--include=my_codec::*",
+  "--opaque=my_crate::network::*",
 ]
 # Options of Aeneas. Paths are relative to the workspace root.
 aeneas = [
-  "-abstract-externals", "alloy_rlp::encode::encode",
+  "-abstract-externals", "my_codec::hash",
 ]
 
 # Optional: features that compile the implementations, in each package that has them.
-features = ["formal"]
+features = ["lawful"]
 # Optional: a Lake package of Lean models of third-party items (trusted).
-models = "verification/models"
+models = "lean/models"
 
 # Optional: Lean proof directories in the repository. Default: <output>/proofs/<package>.
 [proofs]
-tempo-consensus = "verification/block-encoding/lean/TempoBlockEncoding"
+my-crate = "lean/proofs/MyCrate"
 ```
 
 The name of a proof directory is the name of its Lean library (by default the crate name in
@@ -83,9 +84,9 @@ documented crate. Lake fetches the pinned Aeneas library. Charon and Aeneas come
 
 ## Trusted base
 
-The compiler, Charon, Aeneas, Lean, the checker in `lean/CommonwareVerification/Check.lean` and
+The compiler, Charon, Aeneas, Lean, the checker in `lean/LawfulCheck/Check.lean` and
 `Prelude.lean`, the models, and the functions listed in `-abstract-externals`, which are assumed to
-return. The checker comes from the `verification/lean` library of the Commonware monorepo.
+return.
 
 ## License
 

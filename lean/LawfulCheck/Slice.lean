@@ -9,7 +9,7 @@ nothing here is trusted. -/
 
 @[expose] public section
 
-namespace CommonwareVerification
+namespace LawfulCheck
 open Aeneas Aeneas.Std Result
 
 /-- Slice `==` on bytes decides equality. -/
@@ -42,4 +42,4 @@ theorem slice_eq_u64_ok (a b : Slice Std.U64) :
     simp_all
   rename_i r; cases r <;> simp_all
 
-end CommonwareVerification
+end LawfulCheck

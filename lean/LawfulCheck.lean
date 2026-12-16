@@ -1,9 +1,9 @@
-import CommonwareVerification.Check
-import CommonwareVerification.CheckTest
-import CommonwareVerification.Prelude
-import CommonwareVerification.Result
-import CommonwareVerification.Roster
-import CommonwareVerification.Slice
+import LawfulCheck.Check
+import LawfulCheck.CheckTest
+import LawfulCheck.Prelude
+import LawfulCheck.Result
+import LawfulCheck.Roster
+import LawfulCheck.Slice
 
 /-! # The checker that `cargo lawful` builds every proof with
 
