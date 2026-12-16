@@ -28,12 +28,52 @@ AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
 IGNORED = {".git", ".lake", "target", "__pycache__"}
 
 
+# The output of the tools goes to LOG unless VERBOSE; a failure shows its last lines.
+VERBOSE = False
+LOG = None
+TAIL = 40
+
+
+def status(verb, message):
+    """A progress line on stderr, in the style of Cargo."""
+    if sys.stderr.isatty():
+        verb = f"\033[1;32m{verb:>12}\033[0m"
+    print(f"{verb:>12} {message}", file=sys.stderr, flush=True)
+
+
+def record(args, output):
+    if LOG is not None:
+        with LOG.open("a") as stream:
+            stream.write("$ " + " ".join(args) + "\n" + output + "\n")
+
+
+def show_failure(output):
+    lines = output.rstrip().splitlines()[-TAIL:]
+    sys.stderr.write("\n".join(lines) + "\n")
+    if LOG is not None:
+        sys.stderr.write(f"(full output in {LOG})\n")
+
+
 def run(directory, *args, capture=False, check=True, **env):
-    result = subprocess.run(
-        [str(a) for a in args], cwd=directory, check=check, text=True,
-        stdout=subprocess.PIPE if capture else sys.stderr,
-        env={**os.environ, **env},
-    )
+    """Run a tool. With capture, return its stdout. Its other output goes to LOG, or to stderr
+    with --verbose."""
+    args = [str(a) for a in args]
+    env = {**os.environ, **env}
+    if VERBOSE:
+        result = subprocess.run(args, cwd=directory, text=True, env=env,
+                                stdout=subprocess.PIPE if capture else sys.stderr)
+        logged = None
+    else:
+        result = subprocess.run(args, cwd=directory, text=True, env=env,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE if capture else subprocess.STDOUT)
+        logged = result.stderr if capture else result.stdout
+        record(args, logged or "")
+    if result.returncode and logged is not None:
+        show_failure(logged)
+    if check and result.returncode:
+        raise ValueError(f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''} failed "
+                         f"with exit status {result.returncode}")
     return result.stdout if capture else result.returncode
 
 
@@ -142,6 +182,7 @@ def render(ty, paths):
 def document(root, out, cfg, chosen):
     """Private rustdoc JSON of every chosen package, in one Cargo invocation that checks the
     dependencies once."""
+    status("Documenting", ", ".join(p["name"] for p in chosen))
     selection = [a for p in chosen for a in ("-p", p["name"])]
     enabled = [f"{p['name']}/{f}" for p in chosen for f in cfg["features"] if f in p["features"]]
     run(root, "cargo", "doc", "--locked", "--lib", "--no-deps", *selection,
@@ -186,6 +227,7 @@ def extract(root, out, cfg, package, entry):
     """Charon and Aeneas on the production crate, starting from its lawful implementations."""
     charon, aeneas = tools_paths(cfg)
     lib = entry["lib"]
+    status("Extracting", package["name"])
     starts = sorted({f"--start-from={{impl {i['trait']} for _}}" for i in entry["impls"]})
     stage = Path(tempfile.mkdtemp(dir=out))
     try:
@@ -195,7 +237,7 @@ def extract(root, out, cfg, package, entry):
             *features(cfg, package), CARGO_TARGET_DIR=out / "cache/charon")
         # Aeneas still writes the files when it fails to translate a body, which it replaces
         # with sorry: install them and report the failure, so that it stays visible.
-        status = run(root, aeneas, *AENEAS, *cfg["aeneas"], "-dest", stage,
+        code = run(root, aeneas, *AENEAS, *cfg["aeneas"], "-dest", stage,
                      "-subdir", f"{lib}/Gen", llbc, check=False)
         generated = stage / lib / "Gen"
         target = out / "gen" / package["name"]
@@ -218,8 +260,8 @@ def extract(root, out, cfg, package, entry):
                 (target / f"{name}.lean").write_text(text)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
-    if status:
-        raise ValueError(f"Aeneas failed on {package['name']} (exit {status}); see {target}")
+    if code:
+        raise ValueError(f"Aeneas failed on {package['name']} (exit {code}); see {target}")
     return fingerprint(target, files(target))
 
 
@@ -279,6 +321,7 @@ def roster(lean, entry):
 def scaffold(root, out, cfg, entry):
     """Open goals for every law of every implementation, for a package without proofs yet."""
     proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
+    status("Scaffolding", f"open goals in {proofs}")
     (out / "empty").mkdir(exist_ok=True)
     lean = project(root, out, cfg, [dict(entry, proofs=str(out / "empty"))])
     lines = ["import CommonwareVerification.Check", f"import {entry['lib']}.Gen.Funs", "",
@@ -297,14 +340,23 @@ def scaffold(root, out, cfg, entry):
 
 def prove(root, out, cfg, entries):
     lean = project(root, out, cfg, entries)
-    log = out / "lake.log"
-    with log.open("w") as stream:
-        status = subprocess.run(["lake", "build"], cwd=lean, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        stream.write(status.stdout)
-    sys.stderr.write(status.stdout)
-    if status.returncode or re.search(r"declaration uses .sorry|^error", status.stdout, re.M):
-        raise ValueError(f"the Lean build failed or a proof uses sorry; see {log}")
+    status("Proving", ", ".join(e["package"] for e in entries))
+    args = ["lake", "build"]
+    result = subprocess.run(args, cwd=lean, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    record(args, result.stdout)
+    if VERBOSE:
+        sys.stderr.write(result.stdout)
+    if result.returncode or re.search(r"declaration uses .sorry|^error", result.stdout, re.M):
+        if not VERBOSE:
+            errors = re.findall(r"^(?:error|warning: .*declaration uses .sorry).*(?:\n(?![✔✖⣿]|info:|warning:|error:|Build ).*)*",
+                                result.stdout, re.M)
+            show_failure("\n".join(errors) or result.stdout)
+        raise ValueError("the Lean build failed or a proof uses sorry")
+    # What #check_lawful checked: the result of the command.
+    for block in re.findall(r"^info: .*checked the laws of\n(?:(?![✔✖⣿]|info:|warning:|error:|Build ).*\n)*",
+                            result.stdout, re.M):
+        status("Checked", block.split("checked the laws of", 1)[1].strip().replace("\n", "\n" + " " * 13))
 
 
 def pipeline(action, root, out, cfg, selected, metadata):
@@ -415,7 +467,11 @@ def main():
     parser.add_argument("-p", "--package", action="append",
                         help="a workspace package (repeatable); default: the whole workspace")
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="show the output of Cargo, Charon, Aeneas and Lake")
     args = parser.parse_args(sys.argv[2:] if sys.argv[1:2] == ["lawful"] else None)
+    global VERBOSE, LOG
+    VERBOSE = args.verbose
     metadata = json.loads(run(Path.cwd(), "cargo", "metadata", "--locked", "--no-deps",
                               "--format-version", "1", capture=True))
     root = Path(metadata["workspace_root"])
@@ -429,8 +485,11 @@ def main():
         raise ValueError("the output directory must be empty or owned by cargo-lawful")
     with marker.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        LOG = out / "lawful.log"
+        LOG.write_text("")
         result = pipeline(args.action, root, out, cfg, args.package, metadata)
         print(json.dumps(dict(result, output=str(out)), indent=2))
+        status("Finished", f"{args.action} (log: {LOG})")
 
 
 if __name__ == "__main__":
