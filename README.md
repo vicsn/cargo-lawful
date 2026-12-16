@@ -23,11 +23,13 @@ cargo lawful check -p crate   # only the given packages (repeatable)
 * `track-claims` runs rustdoc (private items, JSON) on each selected package and records every
   local, non-blanket implementation of a `Lawful*` trait in `manifest.json`: trait, implementing
   type, span and overridden methods. Packages without one are skipped.
-* `extract` runs Charon on each such package, starting from `{impl <trait> for _}` for each of
-  its lawful traits, then Aeneas, and writes the Lean definitions to `gen/<package>/`. Items
+* `extract` translates the models of `[models]` with Charon, checks that each models the version
+  of its crate that `Cargo.lock` holds, and runs Charon on each such package, starting from
+  `{impl <trait> for _}` for each of its lawful traits and replacing the modeled crates with
+  their models (`--models`), then Aeneas, and writes the Lean definitions to `gen/<package>/`. Items
   that Aeneas neither extracts nor models become `opaque` constants. For a package without proofs
   yet it writes `Holds.lean` with an open goal for each law, from `#lawful_roster`.
-* `prove` assembles one Lake project from the bundled checker, the models, and each package's
+* `prove` assembles one Lake project from the bundled checker, the Lean models, and each package's
   proofs with its fresh extraction in `Gen/`, and builds it. The root module of each package runs
   `#check_lawful <crate>`, which fails unless every implementation leaves each law at the trait's
   body and has a theorem `<impl>.<law>.holds` of exactly its statement, using only Lean's
@@ -51,7 +53,7 @@ them matches the fresh extraction.
 
 ```toml
 # The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.2.0"
+version = "0.3.0"
 # The vicsn/aeneas build whose Charon and Aeneas extract the crates.
 release = "build-20db1d0"
 # Options of Charon, with full crate names (no crate::).
@@ -67,12 +69,26 @@ aeneas = [
 # Optional: features that compile the implementations, in each package that has them.
 features = ["lawful"]
 # Optional: a Lake package of Lean models of third-party items (trusted).
-models = "lean/models"
+lean-models = "lean/models"
+
+# Optional: models of dependencies in safe Rust (trusted), from a checkout of
+# https://github.com/vicsn/aeneas-models (path) or a commit of it (git and rev).
+[models]
+git = "https://github.com/vicsn/aeneas-models"
+rev = "934a125867c055f929adcbb43a5ab0889ae7bab2"
+crates = ["bytes"]
 
 # Optional: Lean proof directories in the repository. Default: <output>/proofs/<package>.
 [proofs]
 my-crate = "lean/proofs/MyCrate"
 ```
+
+A model of a crate is a crate with the same name, module paths and signatures in safe Rust: Charon
+translates it with `--translate-all-methods` and replaces the items of the real crate with its
+items, so that Aeneas extracts the model like any other code. The Charon of `release` must have
+`--models` (the `rust-models` branch of vicsn/charon). A model states in
+`[package.metadata.model]` the versions of its crate it follows; `extract` refuses a workspace
+that locks another version.
 
 The name of a proof directory is the name of its Lean library (by default the crate name in
 CamelCase). Its modules import the extraction as `<Lib>.Gen.Funs`.
@@ -83,7 +99,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.2.0"
+version = "0.3.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
@@ -176,8 +192,8 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
 ## Trusted base
 
 The compiler, Charon, Aeneas, Lean, the checker in `lean/LawfulCheck/Check.lean` and
-`Prelude.lean`, the models, and the functions listed in `-abstract-externals`, which are assumed to
-return.
+`Prelude.lean`, the Rust and Lean models, and the functions listed in `-abstract-externals`, which
+are assumed to return.
 
 ## License
 

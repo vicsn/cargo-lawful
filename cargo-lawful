@@ -22,8 +22,10 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.2.0"
-KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models", "proofs"}
+VERSION = "0.3.0"
+KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
+        "lean-models", "proofs"}
+MODEL_KEYS = {"path", "git", "rev", "crates"}
 BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
@@ -214,6 +216,14 @@ def config(root):
         if not all(isinstance(a, str) for a in cfg[key]):
             raise ValueError(f"{CONFIG}: {key} must be a list of strings")
     cfg.setdefault("proofs", {})
+    models = cfg.setdefault("models", {})
+    if not isinstance(models, dict) or set(models) - MODEL_KEYS:
+        raise ValueError(f"{CONFIG}: models must be a table with keys among {sorted(MODEL_KEYS)}")
+    if models:
+        if ("path" in models) == ("git" in models) or ("git" in models) != ("rev" in models):
+            raise ValueError(f"{CONFIG}: models needs either path, or git and rev")
+        if not all(isinstance(c, str) for c in models.get("crates", [])):
+            raise ValueError(f"{CONFIG}: models.crates must be a list of crate names")
     return cfg
 
 
@@ -311,6 +321,102 @@ def discover(out, package):
     return sorted(found, key=lambda i: (i["trait"], i["implementation"]))
 
 
+def version_tuple(text):
+    parts = re.match(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", text.strip())
+    if not parts:
+        raise ValueError(f"not a version: {text!r}")
+    return tuple(int(p or 0) for p in parts.groups())
+
+
+def satisfies(version, requirement):
+    """Whether version meets a Cargo-style requirement made of comparisons such as
+    ">=1.2.3, <2"."""
+    value = version_tuple(version)
+    for part in requirement.split(","):
+        match = re.match(r"\s*(>=|<=|>|<|=)?\s*(\S+)\s*$", part)
+        if not match:
+            raise ValueError(f"cannot read the version requirement {requirement!r}")
+        op, bound = match.group(1) or "=", version_tuple(match.group(2))
+        if not {">=": value >= bound, "<=": value <= bound, ">": value > bound,
+                "<": value < bound, "=": value == bound}[op]:
+            return False
+    return True
+
+
+def models_root(root, cfg):
+    """The checkout of the model repository: a path, or a commit of a Git repository fetched once
+    into the cache."""
+    models = cfg["models"]
+    if "path" in models:
+        path = (root / models["path"]).resolve()
+        if not path.is_dir():
+            raise ValueError(f"{CONFIG}: models.path {path} is not a directory")
+        return path
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    key = hashlib.sha256(models["git"].encode()).hexdigest()[:16]
+    path = cache / "cargo-lawful" / "models" / f"{key}-{models['rev']}"
+    if not (path / ".git").exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(dir=path.parent))
+        run(stage, "git", "init", "-q")
+        run(stage, "git", "fetch", "-q", "--depth", "1", models["git"], models["rev"])
+        run(stage, "git", "-c", "advice.detachedHead=false", "checkout", "-q", "FETCH_HEAD")
+        stage.replace(path)
+    return path
+
+
+def model_inputs(root, cfg):
+    """What the extraction depends on in the models: the commit, or the files of a path."""
+    models = cfg["models"]
+    if not models:
+        return None
+    if "git" in models:
+        return dict(git=models["git"], rev=models["rev"], crates=sorted(models.get("crates", [])))
+    base = models_root(root, cfg)
+    # Charon writes a lock file beside each model.
+    return dict(crates={c: fingerprint(base / "models" / c, [
+        p for p in files(base / "models" / c) if p.name != "Cargo.lock"])
+        for c in sorted(models.get("crates", []))})
+
+
+def build_models(root, out, cfg):
+    """Translate each model with Charon, after checking that it models the version of its crate
+    that the workspace locks. Returns the options that make Charon use them."""
+    names = cfg["models"].get("crates", [])
+    if not names:
+        return []
+    charon, _ = tools_paths(cfg)
+    base = models_root(root, cfg)
+    lock = tomllib.loads((root / "Cargo.lock").read_text())
+    locked = {}
+    for package in lock.get("package", []):
+        locked.setdefault(package["name"], []).append(package["version"])
+    progress = Progress("Modeling")
+    options = []
+    for done, name in enumerate(names):
+        directory = base / "models" / name
+        manifest = directory / "Cargo.toml"
+        if not manifest.is_file():
+            raise ValueError(f"no model of {name} in {base}")
+        meta = tomllib.loads(manifest.read_text())["package"].get("metadata", {}).get("model", {})
+        requirement = meta.get("versions")
+        if not requirement:
+            raise ValueError(f"the model of {name} does not state the versions it models")
+        for version in locked.get(name, []):
+            if not satisfies(version, requirement):
+                raise ValueError(f"the workspace locks {name} {version}, but its model is of "
+                                 f"versions {requirement}")
+        llbc = out / "models" / f"{name}.llbc"
+        llbc.parent.mkdir(parents=True, exist_ok=True)
+        run(directory, charon, "cargo", "--preset=aeneas", "--translate-all-methods",
+            "--dest-file", llbc, CARGO_TARGET_DIR=out / "cache/models",
+            progress=progress, span=(done / len(names), (done + 1) / len(names)))
+        options.append(f"--models={llbc}")
+    progress.clear()
+    status("Modeled", ", ".join(names))
+    return options
+
+
 def tools_paths(cfg):
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     release = cache / "hax/tools/aeneas" / cfg["release"]
@@ -326,15 +432,18 @@ def extract(root, out, cfg, package, entry):
     """Charon and Aeneas on the production crate, starting from its lawful implementations."""
     charon, aeneas = tools_paths(cfg)
     lib = entry["lib"]
-    progress = Progress("Extracting")
     starts = sorted({f"--start-from={{impl {i['trait']} for _}}" for i in entry["impls"]})
+    models = build_models(root, out, cfg)
+    progress = Progress("Extracting")
     stage = Path(tempfile.mkdtemp(dir=out))
     try:
         llbc = stage / f"{package['crate']}.llbc"
-        run(root, charon, "cargo", "--preset=aeneas", "--dest-file", llbc, *starts,
+        run(root, charon, "cargo", "--preset=aeneas", "--dest-file", llbc, *starts, *models,
             *cfg["charon"], "--", "--locked", "--lib", "-p", package["name"],
             *features(cfg, package), CARGO_TARGET_DIR=out / "cache/charon",
             progress=progress, span=(0.0, 0.7))
+        # The translation, for running Aeneas by hand on it.
+        shutil.copyfile(llbc, out / f"{package['crate']}.llbc")
         # Aeneas still writes the files when it fails to translate a body, which it replaces
         # with sorry: install them and report the failure, so that it stays visible.
         code = run(root, aeneas, *AENEAS, *cfg["aeneas"], "-dest", stage,
@@ -384,8 +493,8 @@ def project(root, out, cfg, entries):
     shutil.copyfile(CHECKER / "lean-toolchain", lean / "lean-toolchain")
     copytree(CHECKER, lean / "checker")
     requires = [("lawful_check", "checker")]
-    if "models" in cfg:
-        models = root / cfg["models"]
+    if "lean-models" in cfg:
+        models = root / cfg["lean-models"]
         copytree(models, lean / "models")
         name = tomllib.loads((models / "lakefile.toml").read_text())["name"]
         requires.append((name, "models"))
@@ -679,7 +788,7 @@ def anneal_prove(out, cfg, entries, proofs_of):
 
 def pipeline(action, root, out, cfg, selected, metadata):
     inputs = dict(source=fingerprint(root, sources(root, out)),
-                  bundle=fingerprint(BUNDLE, files(BUNDLE)))
+                  bundle=fingerprint(BUNDLE, files(BUNDLE)), models=model_inputs(root, cfg))
     chosen = packages(root, metadata, selected)
     manifest_path = out / "manifest.json"
     if action in ("track-claims", "check"):
