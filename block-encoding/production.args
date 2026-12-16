@@ -1,0 +1,57 @@
+--start-from=crate::consensus::block::formal::claims
+--start-from=crate::consensus::block::formal::lawful
+--start-from=bytes::buf::buf_impl::Buf::get_u8
+--include=alloy_rlp::*
+--include=commonware_codec::codec::Decode::decode_cfg
+--include=commonware_codec::codec::Encode::encode
+--include=commonware_codec::codec::Encode::encode_mut
+--include=commonware_codec::buf::_::remaining
+--include=commonware_codec::buf::_::chunk
+--include=commonware_codec::buf::_::advance
+--opaque=alloy_rlp::encode::*
+--include=alloy_rlp::encode::length_of_length
+--include=tempo_evm::consensus::MAX_BLOCK_TRANSACTIONS
+--include=reth_consensus_common::validation::MAX_RLP_BLOCK_SIZE
+--opaque=crate::consensus::block::_::read_cfg::_::_
+--opaque={impl core::fmt::Debug for _}
+--opaque={impl core::fmt::Display for _}
+--opaque=reth_primitives_traits::*
+--include=reth_primitives_traits::block::sealed_or_recovered::*
+--include=reth_primitives_traits::block::sealed::SealedBlock
+--include=reth_primitives_traits::block::sealed::{impl core::cmp::PartialEq<_> for _}
+--include=reth_primitives_traits::block::sealed::_::hash
+--include=reth_primitives_traits::header::sealed::SealedHeader
+--include=reth_primitives_traits::header::sealed::{impl core::cmp::PartialEq<_> for _}
+--include=reth_primitives_traits::header::sealed::_::hash
+--include=reth_primitives_traits::header::sealed::_::hash_ref
+--opaque=alloy_consensus::*
+--include=alloy_consensus::block::BlockBody
+--opaque=tempo_primitives::*
+--opaque=tempo_payload_types::*
+--include=tempo_payload_types::EncodedBlock
+--include=tempo_payload_types::_::new
+--include=tempo_payload_types::_::get_or_encode
+--include=tempo_payload_types::_::get_or_encode_with
+--opaque=tempo_payload_types::_::get_or_encode::_::_
+--opaque=crate::consensus::block::TOO_MANY_TRANSACTIONS
+--opaque=crate::consensus::block::Error
+--opaque={impl core::convert::From<reth_consensus::ConsensusError> for crate::consensus::block::Error}
+--opaque=reth_consensus::*
+--include=reth_consensus::ConsensusError
+--hide-traits=serde_core::ser::Serialize
+--hide-traits=serde_core::de::Deserialize
+--hide-traits=alloy_rlp::encode::Encodable
+--hide-traits=alloy_rlp::decode::Decodable
+--hide-traits=alloy_eips::eip2718::Encodable2718
+--hide-traits=alloy_eips::eip2718::Decodable2718
+--hide-traits=alloy_consensus::transaction::rlp::RlpEcdsaEncodableTx
+--hide-traits=alloy_consensus::size::InMemorySize
+--hide-traits=alloy_eips::eip2718::Typed2718
+--hide-traits=alloy_consensus::transaction::Transaction
+--hide-traits=core::fmt::Debug
+--hide-traits=commonware_consensus::Block
+--
+--locked
+--lib
+-p
+tempo-consensus

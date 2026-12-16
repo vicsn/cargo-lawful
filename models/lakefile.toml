@@ -1,0 +1,20 @@
+name = "commonware_models"
+defaultTargets = ["CommonwareModels"]
+
+# Aeneas's Lean library from the commonware-lean-models-merkle branch of the vicsn fork, as in every
+# target.
+[[require]]
+name = "aeneas"
+git = { url = "https://github.com/vicsn/aeneas", subDir = "backends/lean" }
+rev = "37d5f6933cff797a80ebc93235106574d6f0cc77"
+
+# Models of the third-party and standard library items that extracted crates call and Aeneas's
+# library does not model (trusted).
+[[lean_lib]]
+name = "CommonwareModels"
+
+# Writes models.json, the list of external names of the models, which extract.sh gives Aeneas.
+[[lean_exe]]
+name = "extract_json"
+root = "ExtractJson"
+supportInterpreter = true
