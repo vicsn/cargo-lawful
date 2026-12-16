@@ -11,6 +11,8 @@ release() { sed -n 's/^release = "\(.*\)"/\1/p' "tests/$1/lawful.toml"; }
 
 case "${1:?usage: ci.sh aeneas|anneal}" in
 aeneas)
+  # Mathlib and the Lean build need more disk than the runner leaves free.
+  sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
   release=$(release aeneas)
   dir="$HOME/.cache/hax/tools/aeneas/$release"
   if [ ! -x "$dir/aeneas" ]; then

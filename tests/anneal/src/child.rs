@@ -19,10 +19,17 @@ impl LawfulToggle for Switch {
         }
     }
 
+    // Nested matches rather than a match on a pair: Anneal's scalar profile has no tuples.
     fn same(self, other: Self) -> bool {
-        matches!(
-            (self, other),
-            (Switch::Off, Switch::Off) | (Switch::On, Switch::On)
-        )
+        match self {
+            Switch::Off => match other {
+                Switch::Off => true,
+                Switch::On => false,
+            },
+            Switch::On => match other {
+                Switch::Off => false,
+                Switch::On => true,
+            },
+        }
     }
 }
