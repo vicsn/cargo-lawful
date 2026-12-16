@@ -87,7 +87,9 @@ def record(args, output):
 
 
 def show_failure(output):
-    lines = output.rstrip().splitlines()[-TAIL:]
+    # A compiler command line can run to tens of kilobytes: cut each line.
+    lines = [line if len(line) <= 400 else line[:400] + " ..."
+             for line in output.rstrip().splitlines()[-TAIL:]]
     sys.stderr.write("\n".join(lines) + "\n")
     if LOG is not None:
         sys.stderr.write(f"(full output in {LOG})\n")
