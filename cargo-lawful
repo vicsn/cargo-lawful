@@ -139,14 +139,20 @@ def render(ty, paths):
     return "_"
 
 
-def discover(root, out, cfg, package):
+def document(root, out, cfg, chosen):
+    """Private rustdoc JSON of every chosen package, in one Cargo invocation that checks the
+    dependencies once."""
+    selection = [a for p in chosen for a in ("-p", p["name"])]
+    enabled = [f"{p['name']}/{f}" for p in chosen for f in cfg["features"] if f in p["features"]]
+    run(root, "cargo", "doc", "--locked", "--lib", "--no-deps", *selection,
+        *(["--features", ",".join(enabled)] if enabled else []), "--target-dir", out / "cargo",
+        RUSTDOCFLAGS="-Z unstable-options --output-format json --document-private-items",
+        RUSTC_BOOTSTRAP=",".join(p["crate"] for p in chosen))
+
+
+def discover(out, package):
     """The local, non-blanket implementations of Lawful* traits, resolved by the compiler."""
-    crate = package["crate"]
-    run(root, "cargo", "rustdoc", "--locked", "--lib", "-p", package["name"],
-        *features(cfg, package), "--target-dir", out / "cargo", "--",
-        "-Z", "unstable-options", "--output-format", "json", "--document-private-items",
-        RUSTC_BOOTSTRAP=crate)
-    doc = json.loads((out / "cargo/doc" / f"{crate}.json").read_bytes())
+    doc = json.loads((out / "cargo/doc" / f"{package['crate']}.json").read_bytes())
     found = []
     for item in doc["index"].values():
         impl = (item.get("inner") or {}).get("impl")
@@ -314,8 +320,9 @@ def pipeline(action, root, out, cfg, selected, metadata):
     if action in ("track-claims", "check"):
         manifest_path.unlink(missing_ok=True)
         entries = {}
+        document(root, out, cfg, chosen)
         for package in chosen:
-            impls = discover(root, out, cfg, package)
+            impls = discover(out, package)
             if not impls:
                 continue
             given = cfg["proofs"].get(package["name"])
