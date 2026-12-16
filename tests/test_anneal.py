@@ -1,7 +1,7 @@
 """End-to-end tests of the Anneal backend on a parent and a child module of one crate.
 
 Anneal checks a crate without dependencies, so tests/anneal is one crate: the parent module states
-the law of `LawfulToggle`, the child module implements it for the fieldless enum `Switch`, and
+the law of `LawfulToggle`, the child module implements it for `bool`, and
 tests/anneal/proofs proves it. Each test runs `cargo lawful check` on a copy of the crate. They
 need the cargo-anneal named in tests/anneal/lawful.toml, which runs on x86-64 Linux only, and
 are skipped without it.
@@ -24,17 +24,17 @@ class AnnealBackend(unittest.TestCase):
         with workspace_of(FIXTURE) as root:
             result = lawful(root, "check")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("Proved LawfulToggle for toggles::child::Switch", result.stderr)
+            self.assertIn("Proved LawfulToggle for bool", result.stderr)
 
     def test_rejects_a_child_that_breaks_the_law(self):
         with workspace_of(FIXTURE) as root:
             source = root / "src/child.rs"
             source.write_text(source.read_text().replace(
-                "Switch::On => Switch::Off", "Switch::On => Switch::On"))
+                "        !self\n", "        true\n"))
             subprocess.run(["git", "add", "-A"], cwd=root, check=True)
             result = lawful(root, "check")
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("Failed LawfulToggle for toggles::child::Switch", result.stderr)
+            self.assertIn("Failed LawfulToggle for bool", result.stderr)
 
 
 if __name__ == "__main__":
