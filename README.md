@@ -120,6 +120,52 @@ python3 -m unittest discover -s tests -v
 The workflow in `.github/workflows/tests.yml` runs both on Linux with `sh tests/ci.sh aeneas`
 and `sh tests/ci.sh anneal`, which install the tools they need.
 
+## Rust verification tools
+
+✅ means the linked workflow documents the feature. ❌ means the workflow omits it or
+the documentation does not establish support. The experimental row shows design goals.
+
+| Tool | Backend | Method specs | Custom trait laws | Native laws | Law checks | Impl discovery | Program extraction |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **cargo-lawful** | Lean 4 | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| [Creusot][creusot] | Why3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
+| [Verus][verus] | Z3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
+| Verus + Charon/Aeneas (experimental proposal) | Z3, Lean 4 | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ |
+| [TraitInv][traitinv] | Kani | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| [Prusti][prusti] | Viper / SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| [Flux][flux] | SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| [VeriFast][verifast] | Symbolic execution / SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| [RefinedRust (2026 extension)][refinedrust] | Rocq / Iris | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| [hax][hax] | Lean, F*, Rocq and others | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| [Keal][keal] | Lean 4 | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| [rocq-of-rust][rocq-of-rust] | Rocq | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+
+- **Method specs** express preconditions, postconditions or refinements on Rust methods.
+- **Custom trait laws** let authors state a property across calls that each implementation
+  must prove, such as [toggling twice restores the original value](tests/aeneas/parent/src/lib.rs).
+- **Native laws** let Rust tests run the same law as a predicate.
+- **Law checks** generate proof obligations or test harnesses for the trait's laws on a
+  given implementation. TraitInv checks predefined laws within Kani's bounds.
+- **Impl discovery** automatically lists downstream implementations to check. cargo-lawful
+  finds explicit, non-blanket `Lawful*` implementations in the selected packages.
+- **Program extraction** translates Rust bodies into definitions in Lean or Rocq.
+
+The proposed Verus fork would preserve trait specifications before erasure and prove them
+in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Verus's
+[assumptions about unverified implementations][verus-external].
+
+[creusot]: https://guide.creusot.rs/logic_functions/lemma_law.html
+[verus]: https://verus-lang.github.io/verus/guide/traits.html
+[verus-external]: https://verus-lang.github.io/verus/guide/external_trait_specifications.html
+[traitinv]: https://www.andrew.cmu.edu/user/liminjia/research/papers/rust-vmcai24.pdf
+[prusti]: https://github.com/prusti/prusti/blob/main/prusti-tests/tests/verify/fail/trait-contracts-refinement/refine-behavioural.rs
+[flux]: https://github.com/flux-rs/flux/blob/main/tests/tests/neg/surface/trait-subtyping05.rs
+[verifast]: https://github.com/verifast/verifast/blob/master/tests/rust/purely_unsafe/traits0_error.rs
+[refinedrust]: https://doi.org/10.1145/3839484
+[hax]: https://pereq.dev/hax/manual/
+[keal]: https://github.com/QED-it/keal
+[rocq-of-rust]: https://github.com/formal-land/rocq-of-rust
+
 ## Trusted base
 
 The compiler, Charon, Aeneas, Lean, the checker in `lean/LawfulCheck/Check.lean` and
