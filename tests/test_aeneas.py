@@ -8,6 +8,7 @@ tests/aeneas/lawful.toml and elan; Lake shares the checker's dependencies across
 Run with: python3 -m unittest discover -s tests -v
 """
 
+import contextlib
 import os
 from pathlib import Path
 import shutil
@@ -17,16 +18,19 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 CARGO_LAWFUL = HERE.parent / "cargo-lawful"
-FIXTURE = HERE / "aeneas"
+FIXTURE = "aeneas"
 
 
-def workspace(directory):
-    """A copy of the fixture in its own Git repository, as cargo lawful fingerprints Git files."""
-    root = Path(directory) / "workspace"
-    shutil.copytree(FIXTURE, root, ignore=shutil.ignore_patterns("target"))
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
-    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
-    return root
+@contextlib.contextmanager
+def workspace_of(fixture):
+    """A copy of tests/<fixture> in its own Git repository, as cargo lawful fingerprints Git
+    files. The proofs are copied with it: a copy that lacks one would get an open goal."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory) / "workspace"
+        shutil.copytree(HERE / fixture, root, ignore=shutil.ignore_patterns("target"))
+        subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+        yield root
 
 
 def lawful(root, *args):
@@ -37,15 +41,13 @@ def lawful(root, *args):
 
 class AeneasBackend(unittest.TestCase):
     def test_proves_the_law_of_the_child(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = workspace(directory)
+        with workspace_of(FIXTURE) as root:
             result = lawful(root, "check")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Proved LawfulToggle for child::Switch", result.stderr)
 
     def test_discovers_only_the_child(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = workspace(directory)
+        with workspace_of(FIXTURE) as root:
             result = lawful(root, "track-claims", "--json")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('"trait": "parent::LawfulToggle"', result.stdout)
@@ -53,8 +55,7 @@ class AeneasBackend(unittest.TestCase):
             self.assertNotIn('"package": "parent"', result.stdout)
 
     def test_rejects_a_child_that_breaks_the_law(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = workspace(directory)
+        with workspace_of(FIXTURE) as root:
             source = root / "child/src/lib.rs"
             source.write_text(source.read_text().replace(
                 "Switch { on: !self.on }", "Switch { on: true }"))

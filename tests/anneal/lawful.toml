@@ -1,0 +1,6 @@
+backend = "anneal"
+# The version of cargo-anneal that checks the proofs.
+release = "0.2.0-alpha.18"
+
+[proofs]
+toggles = "proofs"

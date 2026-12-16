@@ -1,0 +1,18 @@
+//! The parent: a law for its children to meet.
+
+/// A value with an involution: a toggle that, applied twice, gives back the value.
+///
+/// The law is the provided method [`LawfulToggle::involutive`]. An implementation supplies
+/// `toggle` and `same` and must not override the law.
+pub trait LawfulToggle: Copy {
+    /// The value toggled.
+    fn toggle(self) -> Self;
+
+    /// Whether two values are the same.
+    fn same(self, other: Self) -> bool;
+
+    /// **Involution.** Toggling `x` twice gives back `x`.
+    fn involutive(x: Self) -> bool {
+        x.toggle().toggle().same(x)
+    }
+}

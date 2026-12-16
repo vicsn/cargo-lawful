@@ -20,7 +20,8 @@ import tomllib  # noqa: E402
 BUNDLE = Path(__file__).resolve().parent
 CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
-KEYS = {"release", "charon", "aeneas", "features", "models", "proofs"}
+KEYS = {"backend", "release", "charon", "aeneas", "anneal", "features", "models", "proofs"}
+BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
 AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
@@ -195,9 +196,12 @@ def config(root):
     unknown = set(cfg) - KEYS
     if unknown:
         raise ValueError(f"unknown keys in {CONFIG}: {sorted(unknown)}")
+    cfg.setdefault("backend", "aeneas")
+    if cfg["backend"] not in BACKENDS:
+        raise ValueError(f"{CONFIG}: backend must be one of {list(BACKENDS)}")
     if not isinstance(cfg.get("release"), str):
-        raise ValueError(f"{CONFIG} must name the Charon and Aeneas build in release")
-    for key in ("charon", "aeneas", "features"):
+        raise ValueError(f"{CONFIG} must name the release of the backend's tools in release")
+    for key in ("charon", "aeneas", "anneal", "features"):
         cfg.setdefault(key, [])
         if not all(isinstance(a, str) for a in cfg[key]):
             raise ValueError(f"{CONFIG}: {key} must be a list of strings")
@@ -261,6 +265,22 @@ def document(root, out, cfg, chosen):
     status("Documented", ", ".join(names) if len(names) <= 3 else f"{len(names)} packages")
 
 
+def laws(doc, trait_id):
+    """The provided methods of a trait documented in doc that return bool, in declaration order.
+    None when the trait is defined in another crate, whose items doc does not hold."""
+    trait = doc["index"].get(str(trait_id))
+    if not trait:
+        return None
+    names = []
+    for item_id in trait["inner"]["trait"]["items"]:
+        item = doc["index"].get(str(item_id), {})
+        function = (item.get("inner") or {}).get("function")
+        if function and function.get("has_body") \
+                and function["sig"].get("output") == {"primitive": "bool"}:
+            names.append(item["name"])
+    return names
+
+
 def discover(out, package):
     """The local, non-blanket implementations of Lawful* traits, resolved by the compiler."""
     doc = json.loads((out / "cargo/doc" / f"{package['crate']}.json").read_bytes())
@@ -278,7 +298,8 @@ def discover(out, package):
                      if str(i) in doc["index"]]
         found.append(dict(trait=trait, implementation=render(impl["for"], doc["paths"]),
                           span=item["span"], overrides=sorted(overrides),
-                          provided=sorted(impl.get("provided_trait_methods", []))))
+                          provided=sorted(impl.get("provided_trait_methods", [])),
+                          laws=laws(doc, impl["trait"]["id"])))
     return sorted(found, key=lambda i: (i["trait"], i["implementation"]))
 
 
@@ -475,6 +496,139 @@ def prove(root, out, cfg, entries):
         raise ValueError("the Lean build failed or a proof uses sorry")
 
 
+# The Anneal backend. Anneal checks one selected function of a crate without dependencies against
+# a Lean specification, on the semantics of its MIR. Each law of each implementation is one such
+# unit: the law instantiated for the implementing type. cargo lawful writes the specification,
+# that the law returns true on every input and terminates; the proof is the user's.
+
+ANNEAL_SPEC = """\
+-- Written by cargo lawful: the law {law} of {trait} for {type} returns true.
+module
+prelude
+public import Trusted.MirSemantics
+
+@[expose] public section
+
+namespace Spec
+
+open Trusted.MirAst Trusted.MirSemantics
+
+/-- Rust's `true`. -/
+def rustTrue : Val := .scalar ⟨.i8, false, BitVec.ofNat 128 1⟩
+
+/-- A normal return of `true`. -/
+def returnsTrue (outcome : TerminalOut) : Prop :=
+  outcome = .returned ⟨rustTrue, ⟨[]⟩⟩
+
+/-- The entry function, `<{type} as {trait}>::{law}`, returns `true` and does not diverge
+on every valid argument list. -/
+noncomputable def law (program : Program) : Prop :=
+  ∃ body, getElem? program.bodies program.entryDefId = some body ∧
+    ∀ args, ValidEntryArgs body args →
+      SatisfiesPost program {{ args := args }} returnsTrue ∧
+        ¬ Diverges program {{ args := args }}
+
+noncomputable def specs : Specs := ⟨fun _ _ => True, law⟩
+
+end Spec
+
+end
+"""
+
+ANNEAL_PROOF = """\
+-- Written by cargo lawful: prove Expected.claim for the law {law} of {trait} for {type}.
+module
+prelude
+public import Expected
+import Anneal.MirWp
+
+namespace Proof
+
+open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
+
+public theorem verify : Expected.claim := by
+  sorry
+
+end Proof
+"""
+
+
+def anneal_units(entry):
+    """(implementation, law, directory name, instantiation) for every law of every implementation."""
+    crate = entry["crate"] + "::"
+    for impl in entry["impls"]:
+        if impl["laws"] is None:
+            raise ValueError(f"{impl['trait']} is defined in another crate, which Anneal cannot check")
+        trait = impl["trait"].removeprefix(crate)
+        for_type = impl["implementation"]
+        local = "crate::" + for_type.removeprefix(crate) if for_type.startswith(crate) else for_type
+        slug = f"{trait.split('::')[-1]}-for-{for_type.split('::')[-1]}"
+        for law in impl["laws"]:
+            instantiation = {"path": f"{trait}::{law}", "args": [local]}
+            yield impl, law, Path(slug) / law, instantiation
+
+
+def anneal_extract(out, entry, proofs):
+    """Write the specification of each law, and open proofs for the laws that have none."""
+    target = out / "gen" / entry["package"]
+    if target.exists():
+        shutil.rmtree(target)
+    for impl, law, unit, _ in anneal_units(entry):
+        words = dict(law=law, trait=impl["trait"], type=impl["implementation"])
+        (target / unit).mkdir(parents=True)
+        (target / unit / "Spec.lean").write_text(ANNEAL_SPEC.format(**words))
+        proof = proofs / unit / "Proof.lean"
+        if not proof.exists():
+            proof.parent.mkdir(parents=True, exist_ok=True)
+            proof.write_text(ANNEAL_PROOF.format(**words))
+            status("Scaffolded", f"open goal in {proof}")
+    status("Specified", entry["package"])
+    return fingerprint(target, files(target))
+
+
+def anneal_prove(out, cfg, entries, proofs_of):
+    version = run(Path.cwd(), "cargo", "anneal", "--version", capture=True)
+    if cfg["release"] not in version:
+        raise ValueError(f"lawful.toml names cargo-anneal {cfg['release']}, found {version.strip()}")
+    units = [(e, u) for e in entries for u in anneal_units(e)]
+    progress = Progress("Proving")
+    outcomes = {}
+    for done, (entry, (impl, law, unit, instantiation)) in enumerate(units):
+        stage = out / "anneal" / entry["package"] / unit
+        if stage.exists():
+            shutil.rmtree(stage)
+        (stage / "proof").mkdir(parents=True)
+        shutil.copyfile(out / "gen" / entry["package"] / unit / "Spec.lean", stage / "proof/Spec.lean")
+        proof = proofs_of(entry) / unit / "Proof.lean"
+        if proof.exists():
+            shutil.copyfile(proof, stage / "proof/Proof.lean")
+        args = ["cargo", "anneal", "verify", "--manifest-path", entry["manifest"],
+                "--proof-dir", stage / "proof", "--instantiate", json.dumps(instantiation),
+                "--receipt-out", stage / "receipt.json", "--artifacts", stage / "artifacts",
+                *(["--features", ",".join(cfg["features"])] if cfg["features"] else []),
+                *cfg["anneal"]]
+        code, output = stream(Path(entry["manifest"]).parent, [str(a) for a in args],
+                              dict(os.environ), progress,
+                              (done / len(units), (done + 1) / len(units)))
+        key = (impl["trait"], impl["implementation"])
+        outcomes.setdefault(key, []).append((law, code, output))
+    progress.clear()
+    failed = False
+    for (trait, for_type), results in outcomes.items():
+        line = f"{trait.split('::')[-1]} for {for_type}"
+        bad = [(law, output) for law, code, output in results if code]
+        if not bad:
+            status("Proved", line)
+            continue
+        failed = True
+        status("Failed", f"{line} ({', '.join(law for law, _ in bad)})", "1;31")
+        if not VERBOSE:
+            for _, output in bad:
+                show_failure(output)
+    if failed:
+        raise ValueError("Anneal rejected a proof")
+
+
 def pipeline(action, root, out, cfg, selected, metadata):
     inputs = dict(source=fingerprint(root, sources(root, out)),
                   bundle=fingerprint(BUNDLE, files(BUNDLE)))
@@ -492,6 +646,7 @@ def pipeline(action, root, out, cfg, selected, metadata):
             proofs = str((root / given).resolve()) if given else f"proofs/{package['name']}"
             entries[package["name"]] = dict(
                 package=package["name"], crate=package["crate"],
+                manifest=package["manifest_path"],
                 lib=Path(given).name if given else camel(package["crate"]),
                 proofs=proofs, impls=impls)
         if not entries:
@@ -548,6 +703,10 @@ def pipeline(action, root, out, cfg, selected, metadata):
         for entry in entries:
             receipt["generated"].pop(entry["package"], None)
             save(receipt_path, receipt)
+            if cfg["backend"] == "anneal":
+                receipt["generated"][entry["package"]] = anneal_extract(out, entry, proofs_of(entry))
+                save(receipt_path, receipt)
+                continue
             receipt["generated"][entry["package"]] = extract(
                 root, out, cfg, by_name[entry["package"]], entry)
             save(receipt_path, receipt)
@@ -566,7 +725,10 @@ def pipeline(action, root, out, cfg, selected, metadata):
                 for e in entries):
             raise ValueError("missing or stale extraction: rerun extract")
         before = proved()
-        prove(root, out, cfg, entries)
+        if cfg["backend"] == "anneal":
+            anneal_prove(out, cfg, entries, proofs_of)
+        else:
+            prove(root, out, cfg, entries)
         report = load(report_path) or {}
         if report.get("inputs") != inputs:
             report = dict(inputs=inputs, generated={}, proofs={})
