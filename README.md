@@ -49,15 +49,25 @@ whether a committed `Gen/` beside them matches the fresh extraction.
 `lawful.toml` at the workspace root:
 
 ```toml
-release = "build-20db1d0"        # the vicsn/aeneas build whose Charon and Aeneas extract the crates
-charon = ["--opaque=...", ...]   # options of Charon, with full crate names (no crate::)
-aeneas = ["-abstract-externals", "...", ...]   # options of Aeneas; paths relative to the root
+# The vicsn/aeneas build whose Charon and Aeneas extract the crates.
+release = "build-20db1d0"
+# Options of Charon, with full crate names (no crate::).
+charon = [
+  "--include=alloy_rlp::*",
+  "--opaque=tempo_primitives::*",
+]
+# Options of Aeneas. Paths are relative to the workspace root.
+aeneas = [
+  "-abstract-externals", "alloy_rlp::encode::encode",
+]
 
-# Optional
-features = ["formal"]            # features that compile the implementations, in each package that has them
-models = "verification/models"   # a Lake package of Lean models of third-party items (trusted)
+# Optional: features that compile the implementations, in each package that has them.
+features = ["formal"]
+# Optional: a Lake package of Lean models of third-party items (trusted).
+models = "verification/models"
 
-[proofs]                         # Lean proof directories in the repository; default: <output>/proofs/<package>
+# Optional: Lean proof directories in the repository. Default: <output>/proofs/<package>.
+[proofs]
 tempo-consensus = "verification/block-encoding/lean/TempoBlockEncoding"
 ```
 
