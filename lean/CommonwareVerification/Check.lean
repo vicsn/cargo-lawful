@@ -24,11 +24,12 @@ stronger. `claim% c` writes the statement for a `holds` theorem; the check compu
 ## Laws of trait implementations
 
 A lawful trait is a Rust trait whose name starts with `Lawful`, extracted to a structure. Its
-laws are its `claim_*` methods. Each must have a default body and return `bool`. Conversely,
-every provided boolean method must carry the prefix. Aeneas extracts the body of the provided
+laws are its provided methods that return `bool` and that no other provided method of a lawful
+trait calls: Aeneas extracts the body of the provided
 method `law` of the trait `T` to `T.law.default`, which takes the implementation, and every
 implementation to a definition of the structure. A required method has no such default and is
-not a law. `#check_lawful ns` fails unless some definition under the namespace `ns` implements
+not a law. A provided method that another one calls is a term of that law, not a law: an
+implementation may override it, and the law's theorem is then about the override. `#check_lawful ns` fails unless some definition under the namespace `ns` implements
 a lawful trait, and every such definition `inst`, for every law of its trait, leaves the law's
 field at its default and has a theorem `inst.law.holds` that depends only on Lean's standard
 axioms and states exactly:
@@ -144,21 +145,31 @@ def lawfulTrait? (inst : Name) : MetaM (Option Name) := do
     let .str _ last := T | return none
     return if isStructure env T && last.startsWith "Lawful" then some T else none
 
-/-- Reject malformed claims and missing prefixes so neither can silently drop a proof. -/
+/-- Whether the name of the structure `T` says it is a lawful trait. -/
+def isLawfulName (env : Environment) (T : Name) : Bool :=
+  match T with
+  | .str _ last => isStructure env T && last.startsWith "Lawful"
+  | _ => false
+
+/-- Whether the default of another provided method of a lawful trait calls the method `law` of
+the trait `T`. -/
+def isCalled (env : Environment) (T law : Name) : Bool :=
+  env.constants.fold (init := false) fun acc n info =>
+    acc || match n with
+      | .str (.str U other) "default" =>
+        (U != T || other != law.toString) && isLawfulName env U
+          && info.value?.any (·.getUsedConstantsAsSet.contains (T ++ law))
+      | _ => false
+
+/-- The laws of the trait `T`: its methods that have a default `T.law.default` returning
+`Result Bool`, and that the default of no other method of a lawful trait calls. -/
 def laws (T : Name) : MetaM (Array Name) := do
   let env ← getEnv
-  let claims ← (getStructureFields env T).filterM fun law => do
-    let marked := law.toString.startsWith "claim_"
-    let some default := env.find? (T ++ law ++ `default) | do
-      if marked then throwError "{T}.{law} must have a default body"
-      return false
-    let boolean ← forallTelescope default.type fun _ body =>
+  (getStructureFields env T).filterM fun law => do
+    let some default := env.find? (T ++ law ++ `default) | return false
+    if isCalled env T law then return false
+    forallTelescope default.type fun _ body =>
       return (← resultOf? body) == some (Lean.mkConst ``Bool)
-    if marked && !boolean then throwError "{T}.{law} must return `Result Bool`"
-    if boolean && !marked then throwError "{T}.{law} must have the claim_ prefix"
-    return marked
-  if claims.isEmpty then throwError "{T} has no claim_ methods"
-  return claims
 
 /-- The statement of the law `law` for the implementation `inst`, over the universe parameters
 of `inst`. Fails if `inst` does not use the trait's default for the law. -/

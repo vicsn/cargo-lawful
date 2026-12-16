@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Track and verify the Commonware Block implementation in a Tempo checkout."""
+"""Find, extract and prove the implementations of Lawful* traits in a Cargo workspace."""
 
 import argparse
 import fcntl
@@ -7,26 +7,34 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
+if sys.version_info < (3, 11):
+    sys.exit("cargo lawful: requires Python 3.11 or later")
+import tomllib  # noqa: E402
+
 BUNDLE = Path(__file__).resolve().parent
-SPEC = BUNDLE / "block-encoding"
-SOURCE = Path("crates/consensus/src/consensus/block.rs")
-PACKAGE = "tempo-consensus"
-LIB = "TempoBlockEncoding"
-CLAIMS = ["claim_round_trip", "claim_canonical_encoding"]
+CHECKER = BUNDLE / "lean"
+CONFIG = "lawful.toml"
+KEYS = {"release", "charon", "aeneas", "features", "tests", "models", "proofs"}
+# The options every extraction needs: the checker's prelude names the result monad, and production
+# implements standard library traits whose Lean models have only some of the methods.
+AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
+          "-extra-includes", "CommonwareVerification.Prelude", "-filter-trait-methods"]
+IGNORED = {".git", ".lake", "target", "__pycache__"}
 
 
-def run(directory, *args, capture=False, **env):
+def run(directory, *args, capture=False, check=True, **env):
     result = subprocess.run(
-        args, cwd=directory, check=True, text=True,
+        [str(a) for a in args], cwd=directory, check=check, text=True,
         stdout=subprocess.PIPE if capture else sys.stderr,
         env={**os.environ, **env},
     )
-    return result.stdout
+    return result.stdout if capture else result.returncode
 
 
 def fingerprint(root, paths):
@@ -38,8 +46,10 @@ def fingerprint(root, paths):
 
 
 def files(root):
+    if not root.exists():
+        return []
     return [p for p in root.rglob("*") if p.is_file()
-            and not {".git", ".lake", "target", "__pycache__"}.intersection(p.relative_to(root).parts)]
+            and not IGNORED.intersection(p.relative_to(root).parts)]
 
 
 def sources(root, out):
@@ -51,226 +61,384 @@ def sources(root, out):
 
 
 def save(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     tmp.replace(path)
 
 
-def scaffold(src, dst):
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if not dst.exists():
-        shutil.copyfile(src, dst)
+def load(path):
+    return json.loads(path.read_text()) if path.exists() else None
 
 
-def discover(root, out):
-    # Resolve aliases, cfg and private impls using the compiler, before adding any code.
-    run(root, "cargo", "rustdoc", "--locked", "--lib", "-p", PACKAGE,
-        "--target-dir", out / "cargo", "--", "-Z", "unstable-options",
-        "--output-format", "json", "--document-private-items",
-        RUSTC_BOOTSTRAP="tempo_consensus")
-    doc = json.loads((out / "cargo/doc/tempo_consensus.json").read_bytes())
-    index = doc["index"]
+def copytree(src, dst):
+    """Replace dst with a copy of src, keeping the Lake build of dst."""
+    if dst.exists():
+        for child in dst.iterdir():
+            if child.name != ".lake":
+                shutil.rmtree(child) if child.is_dir() else child.unlink()
+    shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*IGNORED), dirs_exist_ok=True)
 
-    def implementations(trait):
-        for item in index.values():
-            impl = item["inner"].get("impl")
-            if item["crate_id"] or not impl or not impl["trait"] or impl["blanket_impl"]:
-                continue
-            trait_id = str(impl["trait"]["id"])
-            if doc["paths"][trait_id]["path"] == trait:
-                yield item["span"], impl
 
-    blocks = list(implementations(["commonware_consensus", "Block"]))
-    if len(blocks) != 1:
-        raise ValueError(f"expected exactly one Commonware Block impl, found {len(blocks)}")
-    span, block = blocks[0]
-    target = block["for"]["resolved_path"]["id"]
-    name = "::".join(doc["paths"][str(target)]["path"])
-    if name != "tempo_consensus::consensus::block::Block" or span["filename"] != str(SOURCE):
-        raise ValueError(f"unsupported binding for {name} at {span}")
-    for _, impl in implementations(["commonware_codec", "codec", "Read"]):
-        if impl["for"] != block["for"]:
+def config(root):
+    path = root / CONFIG
+    if not path.is_file():
+        raise ValueError(f"no {CONFIG} at the workspace root {root}")
+    cfg = tomllib.loads(path.read_text())
+    unknown = set(cfg) - KEYS
+    if unknown:
+        raise ValueError(f"unknown keys in {CONFIG}: {sorted(unknown)}")
+    if not isinstance(cfg.get("release"), str):
+        raise ValueError(f"{CONFIG} must name the Charon and Aeneas build in release")
+    for key in ("charon", "aeneas", "features", "tests"):
+        cfg.setdefault(key, [])
+        if not all(isinstance(a, str) for a in cfg[key]):
+            raise ValueError(f"{CONFIG}: {key} must be a list of strings")
+    cfg.setdefault("proofs", {})
+    return cfg
+
+
+def camel(name):
+    return "".join(part[:1].upper() + part[1:] for part in re.split(r"[_-]", name) if part)
+
+
+def packages(root, metadata, selected):
+    members = set(metadata["workspace_members"])
+    found = {}
+    for package in metadata["packages"]:
+        if package["id"] not in members:
             continue
-        for item_id in impl["items"]:
-            item = index[str(item_id)]
-            if item["name"] == "Cfg":
-                cfg = item["inner"]["assoc_type"]["type"]
-                if cfg == {"tuple": []}:
-                    return name, span, "()"
-                if cfg.get("resolved_path", {}).get("path") == "EncodingRule":
-                    return name, span, "EncodingRule"
-                raise ValueError(f"unsupported Read::Cfg {cfg}")
-    raise ValueError("could not resolve Block's Read::Cfg")
+        lib = next((t for t in package["targets"]
+                    if {"lib", "rlib", "proc-macro"} & set(t["kind"])), None)
+        if lib and "proc-macro" not in lib["kind"]:
+            found[package["name"]] = dict(package, crate=lib["name"].replace("-", "_"))
+    for name in selected or []:
+        if name not in found:
+            raise ValueError(f"{name} is not a library package of the workspace")
+    return [found[n] for n in (selected or sorted(found))]
 
 
-def track(root, out, inputs):
-    name, span, cfg = discover(root, out)
-    binding = out / "impls" / ("unit.rs" if cfg == "()" else "encoding_rule.rs")
-    scaffold(SPEC / ("unit.rs" if cfg == "()" else "impl.rs"), binding)
-    manifest = dict(inputs=inputs, implementation=name, span=span, cfg=cfg,
-                    binding=str(binding.relative_to(out)), claims=CLAIMS)
-    save(out / "manifest.json", manifest)
-    return manifest
+def features(cfg, package):
+    enabled = [f for f in cfg["features"] if f in package["features"]]
+    return ["--features", ",".join(enabled)] if enabled else []
 
 
-def overlay(root, paths, workspace, manifest, binding):
-    for path in paths:
-        dest = workspace / path.relative_to(root)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, dest)
-    block = workspace / SOURCE
-    module = block.with_suffix("")
-    module.mkdir(exist_ok=True)
-    # Some Tempo revisions already declare a test-only formal module.
-    with block.open("a") as stream:
-        if "mod formal;" in block.read_text():
-            stream.write("\n#[cfg(not(test))]\n")
-        stream.write("\n#[allow(dead_code)]\nmod formal;\n")
-    (module / "formal.rs").write_text(
-        "pub(crate) mod lawful;\npub(crate) mod claims;\n#[cfg(test)]\nmod witness;\n"
-    )
-    formal = module / "formal"
-    (formal / "claims").mkdir(parents=True, exist_ok=True)
-    for filename in ("lawful.rs", "claims.rs", "claims/terms.rs"):
-        shutil.copyfile(SPEC / filename, formal / filename)
-    shutil.copyfile(binding, formal / "binding.rs")
-    strict = "()" if manifest["cfg"] == "()" else "EncodingRule::canonical_from(0)"
-    witness = (SPEC / "witness.rs.in").read_text().replace("STRICT_RULE", strict)
-    (formal / "witness.rs").write_text(witness)
+def render(ty, paths):
+    if not isinstance(ty, dict):
+        return "_"
+    if "resolved_path" in ty:
+        p = ty["resolved_path"]
+        known = paths.get(str(p["id"]))
+        return "::".join(known["path"]) if known else p["path"]
+    if "primitive" in ty:
+        return ty["primitive"]
+    if "generic" in ty:
+        return ty["generic"]
+    if "tuple" in ty:
+        return "(" + ", ".join(render(t, paths) for t in ty["tuple"]) + ")"
+    return "_"
 
 
-def witness(workspace, out):
-    name = "consensus::block::formal::witness::lawful_typed_transaction_witness"
+def discover(root, out, cfg, package):
+    """The local, non-blanket implementations of Lawful* traits, resolved by the compiler."""
+    crate = package["crate"]
+    run(root, "cargo", "rustdoc", "--locked", "--lib", "-p", package["name"],
+        *features(cfg, package), "--target-dir", out / "cargo", "--",
+        "-Z", "unstable-options", "--output-format", "json", "--document-private-items",
+        RUSTC_BOOTSTRAP=crate)
+    doc = json.loads((out / "cargo/doc" / f"{crate}.json").read_bytes())
+    found = []
+    for item in doc["index"].values():
+        impl = (item.get("inner") or {}).get("impl")
+        if item["crate_id"] or not impl or not impl.get("trait") or impl.get("blanket_impl") \
+                or impl.get("is_synthetic"):
+            continue
+        known = doc["paths"].get(str(impl["trait"]["id"]))
+        trait = "::".join(known["path"]) if known else impl["trait"]["path"]
+        if not trait.split("::")[-1].startswith("Lawful"):
+            continue
+        overrides = [doc["index"][str(i)]["name"] for i in impl["items"]
+                     if str(i) in doc["index"]]
+        found.append(dict(trait=trait, implementation=render(impl["for"], doc["paths"]),
+                          span=item["span"], overrides=sorted(overrides),
+                          provided=sorted(impl.get("provided_trait_methods", []))))
+    return sorted(found, key=lambda i: (i["trait"], i["implementation"]))
+
+
+def tools_paths(cfg):
+    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    release = cache / "hax/tools/aeneas" / cfg["release"]
+    charon = os.environ.get("CHARON", release / "charon")
+    aeneas = os.environ.get("AENEAS", release / "aeneas")
+    for tool in (charon, aeneas):
+        if not Path(tool).is_file():
+            raise ValueError(f"missing {tool}: install release {cfg['release']} or set CHARON and AENEAS")
+    return charon, aeneas
+
+
+def extract(root, out, cfg, package, entry):
+    """Charon and Aeneas on the production crate, starting from its lawful implementations."""
+    charon, aeneas = tools_paths(cfg)
+    lib = entry["lib"]
+    starts = sorted({f"--start-from={{impl {i['trait']} for _}}" for i in entry["impls"]})
+    stage = Path(tempfile.mkdtemp(dir=out))
     try:
-        output = run(workspace, "cargo", "test", "--locked", "--target-dir", out / "native",
-                     "-p", PACKAGE, "--lib", "--", "--exact", name, capture=True)
-    except subprocess.CalledProcessError as error:
-        print(error.stdout, file=sys.stderr)
-        raise
-    if "1 passed; 0 failed" not in output:
-        raise ValueError("canonicality witness did not run")
-    print(output, file=sys.stderr)
-
-
-def extract(workspace, out, proofs, unit):
-    with tempfile.TemporaryDirectory(dir=out) as stage:
-        run(workspace, "sh", BUNDLE / "extract.sh", "block-encoding", stage,
-            LAWFUL_WORKSPACE=workspace, LAWFUL_CACHE=out / "cache")
-        target = out / "Gen"
+        llbc = stage / f"{package['crate']}.llbc"
+        run(root, charon, "cargo", "--preset=aeneas", "--dest-file", llbc, *starts,
+            *cfg["charon"], "--", "--locked", "--lib", "-p", package["name"],
+            *features(cfg, package), CARGO_TARGET_DIR=out / "cache/charon")
+        # Aeneas still writes the files when it fails to translate a body, which it replaces
+        # with sorry: install them and report the failure, so that it stays visible.
+        status = run(root, aeneas, *AENEAS, *cfg["aeneas"], "-dest", stage,
+                     "-subdir", f"{lib}/Gen", llbc, check=False)
+        generated = stage / lib / "Gen"
+        target = out / "gen" / package["name"]
         if target.exists():
             shutil.rmtree(target)
-        Path(stage).rename(target)
-    proofs.mkdir(parents=True, exist_ok=True)
-    if unit:
-        scaffold(SPEC / "unit.lean.in", proofs / "Holds.lean")
-    else:
-        for path in (SPEC / "lean" / LIB).glob("*.lean"):
-            scaffold(path, proofs / path.name)
+        target.mkdir(parents=True)
+        for name in ("Types", "Funs"):
+            shutil.copyfile(generated / f"{name}.lean", target / f"{name}.lean")
+        # Aeneas declares the items it neither extracts nor models as axioms in templates. They
+        # become opaque constants, which Lean does not count as axioms: proofs hold for every
+        # definition of them, so these files trust nothing.
+        for name in ("TypesExternal", "FunsExternal"):
+            template = generated / f"{name}_Template.lean"
+            if template.exists():
+                text = template.read_text()
+                text = re.sub(r"^-- This is a template file: .*$",
+                              "-- Written by cargo lawful from the template of Aeneas: each axiom is an opaque constant.",
+                              text, flags=re.M)
+                text = re.sub(r"^axiom( |$)", r"opaque\1", text, flags=re.M)
+                (target / f"{name}.lean").write_text(text)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    if status:
+        raise ValueError(f"Aeneas failed on {package['name']} (exit {status}); see {target}")
     return fingerprint(target, files(target))
 
 
-def prove(out, proofs, unit):
-    # Only proofs are editable. Reconstruct the checker and its expected roster.
-    project = out / "verification"
-    lean = project / "block-encoding/lean"
-    for directory in ("lean", "models", "block-encoding/lean"):
-        for path in files(BUNDLE / directory):
-            if path.is_relative_to(SPEC / "lean" / LIB):
-                continue
-            dest = project / path.relative_to(BUNDLE)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, dest)
-    if unit:
-        checker = lean / (LIB + ".lean")
-        checker.write_text(checker.read_text().replace("LawfulBlockEncodingRule", "LawfulBlockTuple"))
-    modules = lean / LIB
-    if modules.exists():
-        shutil.rmtree(modules)
-    shutil.copytree(proofs, modules)
-    shutil.copytree(out / "Gen", modules / "Gen")
-    run(lean, "lake", "build")
+def project(root, out, cfg, entries):
+    """Assemble the Lake project: the bundled checker, the models, each package's proofs and
+    fresh extraction, and a root module per package that runs #check_lawful."""
+    lean = out / "lean"
+    lean.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(CHECKER / "lean-toolchain", lean / "lean-toolchain")
+    copytree(CHECKER, lean / "checker")
+    requires = [("commonware_verification", "checker")]
+    if "models" in cfg:
+        models = root / cfg["models"]
+        copytree(models, lean / "models")
+        name = tomllib.loads((models / "lakefile.toml").read_text())["name"]
+        requires.append((name, "models"))
+    libs = []
+    for entry in entries:
+        lib = entry["lib"]
+        libs.append(lib)
+        modules = lean / lib
+        proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
+        copytree(proofs, modules)
+        if (modules / "Gen").exists():
+            shutil.rmtree(modules / "Gen")
+        shutil.copytree(out / "gen" / entry["package"], modules / "Gen")
+        imports = sorted({".".join((lib, *p.relative_to(modules).with_suffix("").parts))
+                          for p in modules.rglob("*.lean")})
+        (lean / f"{lib}.lean").write_text(
+            "-- Written by cargo lawful.\nimport CommonwareVerification.Check\n"
+            + "".join(f"import {m}\n" for m in imports)
+            + f"\n#check_lawful {entry['crate']}\n")
+    lakefile = ['name = "lawful"', f"defaultTargets = {json.dumps(libs)}", ""]
+    for name, path in requires:
+        lakefile += ["[[require]]", f'name = "{name}"', f'path = "{path}"', ""]
+    for lib in libs:
+        lakefile += ["[[lean_lib]]", f'name = "{lib}"', ""]
+    (lean / "lakefile.toml").write_text("\n".join(lakefile))
+    # Lake resolves the pinned dependencies again from the checker's manifest.
+    (lean / "lake-manifest.json").unlink(missing_ok=True)
+    return lean
 
 
-def pipeline(action, root, out):
-    paths = sources(root, out)
-    inputs = dict(source=fingerprint(root, paths), bundle=fingerprint(BUNDLE, files(BUNDLE)))
+def roster(lean, entry):
+    """The implementations and laws that #check_lawful will require, from the extraction."""
+    run(lean, "lake", "build", "CommonwareVerification.Roster", f"{entry['lib']}.Gen.Funs")
+    script = lean / f"Roster{entry['lib']}.lean"
+    script.write_text(f"import CommonwareVerification.Roster\nimport {entry['lib']}.Gen.Funs\n"
+                      f"#lawful_roster {entry['crate']}\n")
+    try:
+        output = run(lean, "lake", "env", "lean", script.name, capture=True)
+    finally:
+        script.unlink()
+    return json.loads(output.strip().splitlines()[-1])
+
+
+def scaffold(root, out, cfg, entry):
+    """Open goals for every law of every implementation, for a package without proofs yet."""
+    proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
+    (out / "empty").mkdir(exist_ok=True)
+    lean = project(root, out, cfg, [dict(entry, proofs=str(out / "empty"))])
+    lines = ["import CommonwareVerification.Check", f"import {entry['lib']}.Gen.Funs", "",
+             "-- Written by cargo lawful: prove each law, replacing skip.", ""]
+    for found in roster(lean, entry):
+        inst = found["instance"]
+        if not found["laws"]:
+            continue
+        lines += [f"namespace {inst}", ""]
+        for law in found["laws"]:
+            lines += [f"theorem {law}.holds : lawful% {inst} {law} := by", "  skip", ""]
+        lines += [f"end {inst}", ""]
+    proofs.mkdir(parents=True)
+    (proofs / "Holds.lean").write_text("\n".join(lines))
+
+
+def prove(root, out, cfg, entries):
+    lean = project(root, out, cfg, entries)
+    log = out / "lake.log"
+    with log.open("w") as stream:
+        status = subprocess.run(["lake", "build"], cwd=lean, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        stream.write(status.stdout)
+    sys.stderr.write(status.stdout)
+    if status.returncode or re.search(r"declaration uses .sorry|^error", status.stdout, re.M):
+        raise ValueError(f"the Lean build failed or a proof uses sorry; see {log}")
+
+
+def test(root, out, cfg, package):
+    run(root, "cargo", "test", "--locked", "-p", package["name"], "--lib",
+        *features(cfg, package), "--target-dir", out / "native", "--", *cfg["tests"])
+
+
+def pipeline(action, root, out, cfg, selected, metadata):
+    inputs = dict(source=fingerprint(root, sources(root, out)),
+                  bundle=fingerprint(BUNDLE, files(BUNDLE)))
+    chosen = packages(root, metadata, selected)
     manifest_path = out / "manifest.json"
     if action in ("track-claims", "check"):
         manifest_path.unlink(missing_ok=True)
-        manifest = track(root, out, inputs)
+        entries = {}
+        for package in chosen:
+            impls = discover(root, out, cfg, package)
+            if not impls:
+                continue
+            given = cfg["proofs"].get(package["name"])
+            proofs = str((root / given).resolve()) if given else f"proofs/{package['name']}"
+            entries[package["name"]] = dict(
+                package=package["name"], crate=package["crate"],
+                lib=Path(given).name if given else camel(package["crate"]),
+                proofs=proofs, impls=impls)
+        if not entries:
+            raise ValueError("found no implementation of a Lawful trait")
+        manifest = dict(inputs=inputs, packages=entries)
+        save(manifest_path, manifest)
     else:
-        if not manifest_path.exists():
+        manifest = load(manifest_path)
+        if not manifest:
             raise ValueError("run cargo lawful track-claims first")
-        manifest = json.loads(manifest_path.read_text())
-        if inputs != manifest["inputs"]:
-            raise ValueError("source or specification changed, rerun track-claims")
+        if manifest["inputs"] != inputs:
+            raise ValueError("the source or cargo-lawful changed: rerun track-claims")
+    names = [p["name"] for p in chosen if p["name"] in manifest["packages"]]
+    if selected and len(names) != len(selected):
+        raise ValueError("a selected package has no tracked lawful implementation: rerun track-claims")
+    entries = [manifest["packages"][n] for n in names]
+    by_name = {p["name"]: p for p in chosen}
+    receipt_path, report_path = out / "extraction.json", out / "report.json"
 
-    binding = out / manifest["binding"]
-    template = SPEC / ("unit.rs" if manifest["cfg"] == "()" else "impl.rs")
-    manifest["custom_binding"] = binding.read_bytes() != template.read_bytes()
-    proofs = out / "proofs" / binding.stem
-    manifest["proof_directory"] = str(proofs.relative_to(out))
-    unit = manifest["cfg"] == "()"
-    state = dict(manifest=manifest, binding=fingerprint(out, [binding]))
-    receipt = out / "extraction.json"
-    report = out / "report.json"
+    def proofs_of(entry):
+        p = Path(entry["proofs"])
+        return p if p.is_absolute() else out / p
+
+    def state():
+        return dict(inputs=inputs,
+                    generated={e["package"]: fingerprint(out / "gen" / e["package"],
+                                                         files(out / "gen" / e["package"]))
+                               for e in entries})
+
+    def proved():
+        return dict(state(), proofs={e["package"]: fingerprint(proofs_of(e), files(proofs_of(e)))
+                                     for e in entries})
+
+    result = dict(packages=entries)
     if action == "status":
-        current = receipt.exists() and json.loads(receipt.read_text()) == dict(
-            state, generated=fingerprint(out / "Gen", files(out / "Gen")))
-        verified = current and report.exists() and json.loads(report.read_text()) == dict(
-            state, proofs=fingerprint(proofs, files(proofs)))
-        return dict(manifest, extracted=current, proved=verified)
+        receipt, report = load(receipt_path) or {}, load(report_path) or {}
+        current = state()
+        result["extracted"] = all(receipt.get("inputs") == inputs
+                                  and receipt.get("generated", {}).get(e["package"])
+                                  == current["generated"][e["package"]] for e in entries)
+        now = proved()
+        result["proved"] = result["extracted"] and all(
+            report.get("proofs", {}).get(e["package"]) == now["proofs"][e["package"]]
+            and report.get("generated", {}).get(e["package"]) == now["generated"][e["package"]]
+            for e in entries)
+        return result
     if action == "track-claims":
-        return manifest
-    if action != "witness":
-        report.unlink(missing_ok=True)
-    if action in ("extract", "check", "witness"):
-        with tempfile.TemporaryDirectory(dir=out) as directory:
-            workspace = Path(directory)
-            overlay(root, paths, workspace, manifest, binding)
-            if action in ("witness", "check"):
-                witness(workspace, out)
-            if action == "witness":
-                return dict(manifest, witness="passed")
-            receipt.unlink(missing_ok=True)
-            generated = extract(workspace, out, proofs, unit)
-            save(receipt, dict(state, generated=generated))
+        return result
+    if action in ("test", "check"):
+        for entry in entries:
+            test(root, out, cfg, by_name[entry["package"]])
+        result["tested"] = True
+        if action == "test":
+            return result
+    if action in ("extract", "check"):
+        report_path.unlink(missing_ok=True)
+        receipt = load(receipt_path) or {}
+        if receipt.get("inputs") != inputs:
+            receipt = dict(inputs=inputs, generated={})
+        for entry in entries:
+            receipt["generated"].pop(entry["package"], None)
+            save(receipt_path, receipt)
+            receipt["generated"][entry["package"]] = extract(
+                root, out, cfg, by_name[entry["package"]], entry)
+            save(receipt_path, receipt)
+            if not proofs_of(entry).exists():
+                scaffold(root, out, cfg, entry)
+            committed = proofs_of(entry) / "Gen"
+            if committed.exists():
+                entry["committed_extraction_matches"] = (
+                    fingerprint(committed, files(committed))
+                    == receipt["generated"][entry["package"]])
+        result["extracted"] = True
     if action in ("prove", "check"):
-        expected = dict(state, generated=fingerprint(out / "Gen", files(out / "Gen")))
-        if not receipt.exists() or json.loads(receipt.read_text()) != expected:
-            raise ValueError("missing or stale extraction, rerun extract")
-        proof_hash = fingerprint(proofs, files(proofs))
-        prove(out, proofs, unit)
-        save(report, dict(state, proofs=proof_hash))
-    return dict(manifest, extracted=True, proved=report.exists())
+        receipt, current = load(receipt_path) or {}, state()
+        if receipt.get("inputs") != inputs or any(
+                receipt.get("generated", {}).get(e["package"]) != current["generated"][e["package"]]
+                for e in entries):
+            raise ValueError("missing or stale extraction: rerun extract")
+        before = proved()
+        prove(root, out, cfg, entries)
+        report = load(report_path) or {}
+        if report.get("inputs") != inputs:
+            report = dict(inputs=inputs, generated={}, proofs={})
+        report["generated"].update(before["generated"])
+        report["proofs"].update(before["proofs"])
+        save(report_path, report)
+        result["proved"] = True
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(prog="cargo lawful", description=__doc__)
-    parser.add_argument("action", choices=["track-claims", "status", "witness", "extract", "prove", "check"])
-    parser.add_argument("-p", "--package", choices=[PACKAGE], default=PACKAGE)
+    parser.add_argument("action", choices=["track-claims", "status", "test", "extract", "prove", "check"])
+    parser.add_argument("-p", "--package", action="append",
+                        help="a workspace package (repeatable); default: the whole workspace")
     parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args(sys.argv[2:] if sys.argv[1:2] == ["lawful"] else None)
     metadata = json.loads(run(Path.cwd(), "cargo", "metadata", "--locked", "--no-deps",
                               "--format-version", "1", capture=True))
     root = Path(metadata["workspace_root"])
-    if not (root / SOURCE).is_file():
-        raise ValueError("expected a Tempo workspace with crates/consensus")
+    cfg = config(root)
     out = (args.output_dir or Path(metadata["target_directory"]) / "lawful").resolve()
     if root.is_relative_to(out) or BUNDLE.is_relative_to(out):
-        raise ValueError("choose a dedicated build directory")
+        raise ValueError("choose a dedicated output directory")
     out.mkdir(parents=True, exist_ok=True)
     marker = out / ".cargo-lawful"
     if not marker.exists() and any(out.iterdir()):
-        raise ValueError("output directory must be empty or owned by cargo-lawful")
+        raise ValueError("the output directory must be empty or owned by cargo-lawful")
     with marker.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        result = pipeline(args.action, root, out)
+        result = pipeline(args.action, root, out, cfg, args.package, metadata)
         print(json.dumps(dict(result, output=str(out)), indent=2))
 
 
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         sys.exit(f"cargo lawful: {error}")
