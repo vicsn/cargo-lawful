@@ -72,11 +72,9 @@ documented crate. Lake fetches the pinned Aeneas library. Charon and Aeneas come
 
 The compiler, Charon, Aeneas, Lean, the checker in `lean/CommonwareVerification/Check.lean` and
 `Prelude.lean`, the models, and the functions listed in `-abstract-externals`, which are assumed to
-return. The checker adapts
-[Tempo's verification](https://github.com/vicsn/tempo/tree/0a7227b3a8fba496b4ab6fe5b11062e147f61be1/verification)
-under [Tempo's MIT license](LICENSE-TEMPO).
+return. The checker comes from the `verification/lean` library of the Commonware monorepo.
 
 ## License
 
 This project is dual licensed under the [MIT](LICENSE-MIT) and [Apache 2.0](LICENSE-APACHE)
-licenses. The checker's adaptation of Tempo's code keeps [Tempo's MIT notice](LICENSE-TEMPO).
+licenses.
