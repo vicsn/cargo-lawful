@@ -23,7 +23,6 @@ cargo lawful check -p crate   # only the given packages (repeatable)
 * `track-claims` runs rustdoc (private items, JSON) on each selected package and records every
   local, non-blanket implementation of a `Lawful*` trait in `manifest.json`: trait, implementing
   type, span and overridden methods. Packages without one are skipped.
-* `test` runs the library tests of each package with implementations, filtered by `tests`.
 * `extract` runs Charon on each such package, starting from `{impl <trait> for _}` for each of
   its lawful traits, then Aeneas, and writes the Lean definitions to `gen/<package>/`. Items
   that Aeneas neither extracts nor models become `opaque` constants. For a package without proofs
@@ -34,7 +33,7 @@ cargo lawful check -p crate   # only the given packages (repeatable)
   body and has a theorem `<impl>.<law>.holds` of exactly its statement, using only Lean's
   standard axioms. A `sorry` or an error fails the command.
 * `status` reports whether the extraction and the proofs are current.
-* `check` runs `track-claims`, `test`, `extract` and `prove` in order and stops on the first
+* `check` runs `track-claims`, `extract` and `prove` in order and stops on the first
   failure.
 
 Each command accepts `--output-dir PATH` for a dedicated empty or previously initialized
@@ -53,7 +52,6 @@ aeneas = ["-abstract-externals", "...", ...]   # options of Aeneas; paths relati
 
 # Optional
 features = ["formal"]            # features that compile the implementations, in each package that has them
-tests = ["consensus::block"]     # filters of the tests that `test` runs; default: all library tests
 models = "verification/models"   # a Lake package of Lean models of third-party items (trusted)
 
 [proofs]                         # Lean proof directories in the repository; default: <output>/proofs/<package>

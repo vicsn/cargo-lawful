@@ -20,7 +20,7 @@ import tomllib  # noqa: E402
 BUNDLE = Path(__file__).resolve().parent
 CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
-KEYS = {"release", "charon", "aeneas", "features", "tests", "models", "proofs"}
+KEYS = {"release", "charon", "aeneas", "features", "models", "proofs"}
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
 AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
@@ -90,7 +90,7 @@ def config(root):
         raise ValueError(f"unknown keys in {CONFIG}: {sorted(unknown)}")
     if not isinstance(cfg.get("release"), str):
         raise ValueError(f"{CONFIG} must name the Charon and Aeneas build in release")
-    for key in ("charon", "aeneas", "features", "tests"):
+    for key in ("charon", "aeneas", "features"):
         cfg.setdefault(key, [])
         if not all(isinstance(a, str) for a in cfg[key]):
             raise ValueError(f"{CONFIG}: {key} must be a list of strings")
@@ -307,11 +307,6 @@ def prove(root, out, cfg, entries):
         raise ValueError(f"the Lean build failed or a proof uses sorry; see {log}")
 
 
-def test(root, out, cfg, package):
-    run(root, "cargo", "test", "--locked", "-p", package["name"], "--lib",
-        *features(cfg, package), "--target-dir", out / "native", "--", *cfg["tests"])
-
-
 def pipeline(action, root, out, cfg, selected, metadata):
     inputs = dict(source=fingerprint(root, sources(root, out)),
                   bundle=fingerprint(BUNDLE, files(BUNDLE)))
@@ -377,12 +372,6 @@ def pipeline(action, root, out, cfg, selected, metadata):
         return result
     if action == "track-claims":
         return result
-    if action in ("test", "check"):
-        for entry in entries:
-            test(root, out, cfg, by_name[entry["package"]])
-        result["tested"] = True
-        if action == "test":
-            return result
     if action in ("extract", "check"):
         report_path.unlink(missing_ok=True)
         receipt = load(receipt_path) or {}
@@ -422,7 +411,7 @@ def pipeline(action, root, out, cfg, selected, metadata):
 
 def main():
     parser = argparse.ArgumentParser(prog="cargo lawful", description=__doc__)
-    parser.add_argument("action", choices=["track-claims", "status", "test", "extract", "prove", "check"])
+    parser.add_argument("action", choices=["track-claims", "status", "extract", "prove", "check"])
     parser.add_argument("-p", "--package", action="append",
                         help="a workspace package (repeatable); default: the whole workspace")
     parser.add_argument("--output-dir", type=Path)
