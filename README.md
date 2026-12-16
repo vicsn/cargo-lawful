@@ -90,8 +90,12 @@ my-crate = "proofs"
 ```
 
 Each law of each implementation is one Anneal unit: the law instantiated for the implementing type
-(`--instantiate`). `extract` writes its specification, that the law returns `true` and does not
-diverge on every valid argument list, and an open `<proofs>/<Trait>-for-<Type>/<law>/Proof.lean`.
+(`--instantiate`). `extract` captures each with Anneal and writes its specification, that the law returns `true`
+and does not diverge on every valid argument list, in the MIR profile the capture uses (v1 or
+v2), with the captured program (`Captured.lean`) and the claim to prove (`Expected.lean`)
+beside it in `<output>/gen/<package>/<Trait>-for-<Type>/<law>/`. It opens
+`<proofs>/<Trait>-for-<Type>/<law>/Proof.lean` for a law without a proof. A proof may import
+only modules Anneal pins, such as `Anneal.MirWp`, and no `Init`.
 `prove` runs `cargo anneal verify` on each and keeps its receipt and artifacts in the output
 directory. The laws are the provided methods of the trait that return `bool`. Anneal checks only
 crates without dependencies on x86-64 Linux, within its supported subset of Rust, so the trait
