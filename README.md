@@ -65,7 +65,7 @@ human reviews, and what cannot be derived, such as the bodies the proofs read (`
 
 ```toml
 # The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.7.0"
+version = "0.8.0"
 # Options of Charon that cargo lawful does not derive: the bodies of functions of dependencies
 # that the proofs read (full crate names, no crate::).
 charon = [
@@ -172,6 +172,10 @@ goal about the extraction without help:
    `step*` again (twice).
 4. It closes each goal left with `scalar_tac`, `simp_all`, `agrind`, `grind` or `aesop`, or fails.
 
+The statement of a law assumes of each function of an abstracted trait implementation that it
+returns, as a spec (`∀ x, f x ⦃ _ => True ⦄`, which holds exactly when `f x` returns `ok`), so
+`step*` steps over its calls.
+
 `extract` tries it on every law of a package without proofs, and the goals it closes are proved.
 On the block encoding of Tempo, without hints, it closed 22 of the 75 lemmas of a hand-written
 proof and 77 of its 101 `have` steps; aesop alone closed 11 lemmas, and Duper and lean-auto
@@ -239,7 +243,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.7.0"
+version = "0.8.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

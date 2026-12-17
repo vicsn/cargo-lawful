@@ -1,4 +1,5 @@
 import LawfulCheck.Check
+import LawfulCheck.Result
 
 /-! # Tests of `#check_claims`
 
@@ -26,13 +27,13 @@ def claim {α : Type} (C : Child α) (x : α) : Result Bool := do
 
 /-- The statement grants that the parent's `get` returns, then the child's `put`. -/
 example : (claim% claim) = ∀ {α : Type} (C : Child α) (x : α),
-    (∀ a, ∃ v, C.parentInst.get a = ok v) → (∀ a, ∃ v, C.put a = ok v) →
+    (∀ a, C.parentInst.get a ⦃ _ => True ⦄) → (∀ a, C.put a ⦃ _ => True ⦄) →
       claim C x = ok true := rfl
 
 theorem claim.holds : claim% claim := by
   intro α C x get put
-  obtain ⟨b, hb⟩ := get x
-  obtain ⟨u, hu⟩ := put x
+  obtain ⟨b, hb⟩ := (LawfulCheck.exists_ok_iff_spec _).mpr (get x)
+  obtain ⟨u, hu⟩ := (LawfulCheck.exists_ok_iff_spec _).mpr (put x)
   simp [claim, hb, hu]
 
 end good
@@ -52,7 +53,7 @@ def claim {α : Type} (C : Child α) (x : α) : Result Bool :=
 
 /-- Proved only under the extra hypothesis that `get` returns `true`. -/
 theorem claim.holds : ∀ {α : Type} (C : Child α) (x : α),
-    (∀ a, C.parentInst.get a = ok true) → (∀ a, ∃ v, C.put a = ok v) →
+    (∀ a, C.parentInst.get a = ok true) → (∀ a, C.put a ⦃ _ => True ⦄) →
       claim C x = ok true := by
   intro α C x get _
   exact get x

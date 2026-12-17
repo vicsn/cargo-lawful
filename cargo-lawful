@@ -22,7 +22,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "proofs"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}

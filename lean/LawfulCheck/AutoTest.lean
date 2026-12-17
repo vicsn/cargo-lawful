@@ -21,6 +21,15 @@ example (s : Slice U8) (h : 1 ≤ s.length) :
     core.slice.index.SliceIndexRangeFromUsizeSlice.index { start := 1#usize } s = ok (s.drop 1#usize) := by
   lawful_auto
 
+/-- A trait implementation whose method the law assumes to return. -/
+structure Ext where
+  f : Nat → Result Nat
+
+/-- The hypothesis of `lawful%` that `f` returns, as a spec, lets `step*` step over the call. -/
+example (e : Ext) (h : ∀ x, e.f x ⦃ _ => True ⦄) (x : Nat) :
+    (do let _ ← e.f x; ok true : Result Bool) = ok true := by
+  lawful_auto
+
 /-- A program that panics fails `lawful_auto`. -/
 example : ¬ (∃ v, (fail .panic : Result Nat) = ok v) := by
   simp

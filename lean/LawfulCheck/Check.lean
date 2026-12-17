@@ -15,7 +15,8 @@ axioms and states exactly:
 > `c` applied to the arguments returns `ok true`.
 
 The hypotheses, one per such field, say only that the trait implementations do not panic or
-loop. They include the fields of a field that is itself a structure, which is how an
+loop. Each is stated as the spec `∀ x, f x ⦃ _ => True ⦄`, which holds exactly when `f x` returns
+`ok`, so that Aeneas's `step*` can use it. They include the fields of a field that is itself a structure, which is how an
 implementation carries those of its parent and associated traits. A field this check does not
 recognise as a function into `Result` only drops a hypothesis, which makes the statement
 stronger. `claim% c` writes the statement for a `holds` theorem; the check computes it again, so
@@ -54,8 +55,9 @@ def resultOf? (ty : Expr) : MetaM (Option Expr) := do
   if ty.isAppOfArity ``Aeneas.Std.Result 1 then return some ty.appArg! else return none
 
 /-- For an argument `x` whose type is a structure: for each field that is a function into
-`Result`, the hypothesis that it returns `ok` on every input, and the same for each field that
-is itself a structure (the implementation of a parent or associated trait). -/
+`Result`, the hypothesis that it returns `ok` on every input, stated as the spec
+`∀ inputs, f inputs ⦃ _ => True ⦄`, and the same for each field that is itself a structure (the
+implementation of a parent or associated trait). -/
 partial def returns (x : Expr) : MetaM (Array Expr) := do
   let .const S _ := (← whnfR (← inferType x)).getAppFn | return #[]
   let env ← getEnv
@@ -65,10 +67,9 @@ partial def returns (x : Expr) : MetaM (Array Expr) := do
     let f ← mkProjection x field
     let hyp? ← forallTelescope (← inferType f) fun inputs body => do
       let some α ← resultOf? body | return none
-      let isOk ← withLocalDeclD `v α fun v => do
-        let ok ← mkAppOptM ``Aeneas.Std.Result.ok #[α, v]
-        mkLambdaFVars #[v] (← mkEq (mkAppN f inputs) ok)
-      return some (← mkForallFVars inputs (← mkAppM ``Exists #[isOk]))
+      let post := mkLambda `_ .default α (mkConst ``True)
+      return some (← mkForallFVars inputs
+        (← mkAppOptM ``Aeneas.Std.WP.spec #[α, mkAppN f inputs, post]))
     if let some hyp := hyp? then hyps := hyps.push hyp else hyps := hyps ++ (← returns f)
   return hyps
 

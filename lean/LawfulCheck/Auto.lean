@@ -1,6 +1,7 @@
 module
 
 public import Aeneas
+public import LawfulCheck.Result
 public meta import Lean
 
 /-! # Automation for the proofs of the laws
@@ -24,19 +25,6 @@ It fails if a goal is left. Use it on each law, lemma and `have` before writing 
 @[expose] public section
 
 namespace LawfulCheck
-
-open Aeneas Aeneas.Std Result
-
-theorem exists_of_spec {α : Type} {f : Result α} {P : α → Prop} (h : f ⦃ P ⦄) :
-    ∃ x, f = ok x ∧ P x := by
-  cases f <;> simp_all
-
-theorem eq_of_spec {α : Type} {f : Result α} {v : α} (h : f ⦃ r => r = v ⦄) : f = ok v := by
-  cases f <;> simp_all
-
-/-- A program returns exactly when it satisfies the postcondition `True`. -/
-theorem exists_ok_iff_spec {α : Type} (f : Result α) : (∃ v, f = ok v) ↔ f ⦃ _ => True ⦄ := by
-  cases f <;> simp
 
 open Lean Elab Tactic Meta
 
@@ -86,7 +74,7 @@ elab "lawful_unfold_models" : tactic => do
 
 /-- States a goal `∃ v, f = ok v ∧ P v` or `f = ok v` as a spec of `f`. -/
 macro "lawful_wp" : tactic =>
-  `(tactic| first | (apply LawfulCheck.exists_of_spec) | (apply LawfulCheck.eq_of_spec))
+  `(tactic| first | (apply LawfulCheck.exists_of_spec) | (apply LawfulCheck.ok_of_spec))
 
 /-- Closes a goal with one of `scalar_tac`, `simp_all`, `agrind`, `grind` and `aesop`. -/
 macro "lawful_finish" : tactic => `(tactic| first
