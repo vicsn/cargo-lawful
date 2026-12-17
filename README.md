@@ -18,6 +18,14 @@ cargo lawful check            # the whole workspace
 cargo lawful check -p crate   # only the given packages (repeatable)
 ```
 
+![The flow of cargo lawful for a dependency that states laws and a client that implements them, colored by who audits each input](docs/audit.svg)
+
+Only the colored inputs are trusted. The toolchain, the checker's statements and the models are
+audited once and pinned. A library's laws, and the assumptions its own implementations make, are
+audited by its maintainers; its clients reuse them. A client audits its implementations and
+their assumptions. Everything green is generated or proved and needs no review: a wrong one fails
+the check.
+
 ## Commands
 
 * `init` writes a `lawful.toml` when there is none and derives its `-abstract-externals` (see
