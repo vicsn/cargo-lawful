@@ -63,5 +63,37 @@ class Names(unittest.TestCase):
         self.assertEqual(lawful.name_pattern(name), "krate::_::read")
 
 
+class Scaffold(unittest.TestCase):
+    def test_imports(self):
+        text = "use a::{b::Faults, N3f1};\npub(crate) use c::X;\n"
+        self.assertTrue(lawful.imports(text, "N3f1"))
+        self.assertTrue(lawful.imports(text, "X"))
+        self.assertFalse(lawful.imports(text, "N5f1"))
+
+    def test_insert_mod_before_tests(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "block.rs"
+            path.write_text("pub struct Block;\n\n#[cfg(test)]\nmod tests {}\n")
+            lawful.insert_mod(path, "formal")
+            lawful.insert_mod(path, "formal")
+            self.assertEqual(path.read_text(),
+                             "pub struct Block;\n\nmod formal;\n\n#[cfg(test)]\nmod tests {}\n")
+
+    def test_source_text_keeps_indentation(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "a.rs").write_text("trait T {\n    fn f(\n        x: u64,\n    ) -> u64;\n}\n")
+            text = lawful.source_text(Path(root), "a.rs", [2, 5], [4, 13])
+        self.assertEqual(text, "    fn f(\n        x: u64,\n    ) -> u64;")
+
+    def test_public_path_follows_reexports(self):
+        doc = dict(root=0, paths={"3": dict(path=["k", "faults", "N3f1"])}, index={
+            "0": dict(name="k", visibility="public", inner=dict(module=dict(items=[1, 2]))),
+            "1": dict(name="faults", visibility="default", inner=dict(module=dict(items=[3]))),
+            "2": dict(name=None, visibility="public",
+                      inner=dict(use=dict(id=3, name="N3f1", is_glob=False))),
+            "3": dict(name="N3f1", visibility="public", inner=dict(struct={}))})
+        self.assertEqual(lawful.public_path(doc, 3), "k::N3f1")
+
+
 if __name__ == "__main__":
     unittest.main()

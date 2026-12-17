@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 
 if sys.version_info < (3, 11):
     sys.exit("cargo lawful: requires Python 3.11 or later")
@@ -22,7 +23,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "proofs"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
@@ -1503,6 +1504,256 @@ def write_assumptions(path, cfg, patterns):
     path.write_text(text)
 
 
+def full_metadata(root):
+    """cargo metadata with the dependencies: their manifests and their dependency edges."""
+    return json.loads(run(root, "cargo", "metadata", "--locked", "--format-version", "1",
+                          capture=True))
+
+
+def document_packages(root, out, cfg, specs):
+    """Private rustdoc JSON of the packages specs (name@version: features), workspace members
+    or not."""
+    if not specs:
+        return
+    progress = Progress("Documenting")
+    selection = [a for s in sorted(specs) for a in ("-p", s)]
+    enabled = [f"{s.split('@')[0]}/{f}" for s, fs in specs.items() for f in cfg["features"] or ()
+               if f in fs]
+    run(root, "cargo", "doc", "--locked", "--lib", "--no-deps", *selection,
+        *(["--features", ",".join(enabled)] if enabled else []), "--target-dir", out / "cargo",
+        RUSTDOCFLAGS="-Z unstable-options --output-format json --document-private-items",
+        RUSTC_BOOTSTRAP="1", progress=progress)
+    progress.clear()
+
+
+def public_path(doc, item_id):
+    """The shortest path by which other crates name the item: through public modules and
+    public re-exports from the crate root, or else the path of its definition."""
+    root = doc["index"][str(doc["root"])]
+    todo, seen = [(doc["root"], [root["name"]])], set()
+    while todo:
+        module_id, path = todo.pop(0)
+        if module_id in seen:
+            continue
+        seen.add(module_id)
+        for child_id in doc["index"][str(module_id)]["inner"]["module"]["items"]:
+            child = doc["index"].get(str(child_id))
+            if not child or child["visibility"] != "public":
+                continue
+            inner = child.get("inner") or {}
+            if "use" in inner:
+                use = inner["use"]
+                if use["id"] == item_id and not use["is_glob"]:
+                    return "::".join(path + [use["name"]])
+                target = doc["index"].get(str(use["id"])) if use["id"] is not None else None
+                if target and "module" in (target.get("inner") or {}):
+                    todo.append((use["id"], path if use["is_glob"] else path + [use["name"]]))
+            elif child_id == item_id:
+                return "::".join(path + [child["name"]])
+            elif "module" in inner:
+                todo.append((child_id, path + [child["name"]]))
+    known = doc["paths"].get(str(item_id))
+    return "::".join(known["path"]) if known else None
+
+
+def source_text(root, filename, begin, end):
+    """The source between two rustdoc span positions (lines and columns from 1), with the
+    indentation of its first line."""
+    path = Path(filename) if Path(filename).is_absolute() else root / filename
+    lines = path.read_text().splitlines()[begin[0] - 1:end[0]]
+    lines[-1] = lines[-1][:end[1]]
+    lines[0] = " " * (begin[1] - 1) + lines[0][begin[1] - 1:]
+    return "\n".join(lines)
+
+
+def imports(text, name):
+    """Whether a module's text imports name with a use declaration."""
+    return any(re.search(rf"\b{re.escape(name)}\b", u)
+               for u in re.findall(r"^\s*(?:pub(?:\([^)]*\))?\s+)?use\s[^;]*;", text, re.M))
+
+
+def insert_mod(path, name):
+    """Declare the child module name in path, before its test module."""
+    text = path.read_text()
+    if re.search(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+{name}\b", text, re.M):
+        return
+    test = re.search(r"^#\[cfg\(test\)\]", text, re.M)
+    at = test.start() if test else len(text)
+    head = text[:at].rstrip("\n")
+    path.write_text(head + f"\n\nmod {name};\n" + ("\n" + text[at:] if test else ""))
+
+
+def scaffold_impls(root, out, cfg, selected):
+    """Write a template implementation of each Lawful* trait for each type that implements the
+    trait's base, its first supertrait that is not lawful itself (Block for LawfulBlock), when
+    the type has none yet. Each required method of a template is todo!(), so its laws are
+    unprovable until it is filled in. A template goes into a module formal beside the type when
+    the type's crate depends on the trait's, and after the trait otherwise."""
+    meta = full_metadata(root)
+    by_id = {p["id"]: p for p in meta["packages"]}
+    members = set(meta["workspace_members"])
+    crate_of = {p["id"]: next((t["name"].replace("-", "_") for t in p["targets"]
+                               if {"lib", "rlib"} & set(t["kind"])), None)
+                for p in meta["packages"]}
+    by_crate = {}
+    for pid, crate in crate_of.items():
+        if crate:
+            by_crate.setdefault(crate, pid)
+    deps = {n["id"]: {d["pkg"] for d in n["deps"]} for n in meta["resolve"]["nodes"]}
+    chosen = {pid for pid in members if crate_of.get(pid)
+              and (not selected or by_id[pid]["name"] in selected)}
+
+    def spec(pid):
+        return f"{by_id[pid]['name']}@{by_id[pid]['version']}"
+
+    def doc_of(pid):
+        return json.loads((out / "cargo/doc" / f"{crate_of[pid]}.json").read_bytes())
+
+    # The crates that define Lawful* traits: the chosen packages and their dependencies whose
+    # source declares one.
+    reach, todo = set(), list(chosen)
+    while todo:
+        pid = todo.pop()
+        if pid not in reach:
+            reach.add(pid)
+            todo += deps.get(pid, ())
+    lawful = set()
+    for pid in reach:
+        src = Path(by_id[pid]["manifest_path"]).parent / "src"
+        if crate_of.get(pid) and src.is_dir() and any(
+                re.search(r"\btrait\s+Lawful", p.read_text(errors="ignore"))
+                for p in src.rglob("*.rs")):
+            lawful.add(pid)
+    if not lawful:
+        return
+    document_packages(root, out, cfg, {spec(p): by_id[p]["features"] for p in chosen | lawful})
+
+    # Each Lawful* trait with a base.
+    traits = []
+    for lpid in sorted(lawful):
+        doc = doc_of(lpid)
+        for tid, item in doc["index"].items():
+            trait = (item.get("inner") or {}).get("trait")
+            if item["crate_id"] or not trait or not (item["name"] or "").startswith("Lawful"):
+                continue
+            base = next((b["trait_bound"]["trait"] for b in trait["bounds"]
+                         if "trait_bound" in b and not b["trait_bound"]["trait"]["path"]
+                         .split("::")[-1].startswith("Lawful")), None)
+            if not base or str(base["id"]) not in doc["paths"]:
+                status("Unmatched", f"{item['name']}: no supertrait names the types it is for",
+                       "1;33")
+                continue
+            known = doc["paths"][str(base["id"])]
+            base_crate = (doc["external_crates"][str(known["crate_id"])]["name"]
+                          if known["crate_id"] else crate_of[lpid])
+            required = [doc["index"][str(i)] for i in trait["items"]
+                        if ((doc["index"].get(str(i)) or {}).get("inner") or {}).get("function")
+                        and not doc["index"][str(i)]["inner"]["function"]["has_body"]]
+            traits.append(dict(pid=lpid, doc=doc, item=item, id=int(tid),
+                               path="::".join(doc["paths"][tid]["path"]),
+                               base="::".join(known["path"]), base_pid=by_crate.get(base_crate),
+                               required=required))
+    if not traits:
+        return
+    bases = {t["base_pid"] for t in traits if t["base_pid"]} - chosen - lawful
+    document_packages(root, out, cfg, {spec(p): by_id[p]["features"] for p in bases})
+
+    # The implementations: of each base, to match, and of each Lawful* trait, to skip.
+    impls = []
+    for pid in sorted(chosen | lawful | bases):
+        doc = doc_of(pid)
+        for item in doc["index"].values():
+            impl = (item.get("inner") or {}).get("impl")
+            if item["crate_id"] or not impl or not impl.get("trait") or impl.get("blanket_impl") \
+                    or impl.get("is_synthetic"):
+                continue
+            trait = doc["paths"].get(str(impl["trait"]["id"]))
+            ty = impl["for"].get("resolved_path")
+            if not trait or not ty:
+                continue
+            known = doc["paths"].get(str(ty["id"]))
+            impls.append(dict(pid=pid, doc=doc, item=item, trait="::".join(trait["path"]),
+                              ty=ty, ty_path="::".join(known["path"]) if known else ty["path"],
+                              generic=bool(impl["generics"]["params"] or ty["args"])))
+    done = {(i["trait"], i["ty_path"]) for i in impls}
+    edits = {}
+    for trait in traits:
+        name = trait["item"]["name"]
+        for impl in sorted(impls, key=lambda i: i["ty_path"]):
+            if impl["trait"] != trait["base"] or (trait["path"], impl["ty_path"]) in done:
+                continue
+            if impl["generic"]:
+                status("Skipped", f"{name} for generic {impl['ty_path']}: write it by hand",
+                       "1;33")
+                continue
+            host, lpid = impl["pid"], trait["pid"]
+            beside = host != lpid and host in members and lpid in deps.get(host, ())
+            if not beside and lpid not in members:
+                status("Skipped", f"{name} for {impl['ty_path']}: no workspace crate names both",
+                       "1;33")
+                continue
+            ty_crate = impl["ty_path"].split("::")[0]
+            parent = None
+            if beside:
+                parent = Path(impl["item"]["span"]["filename"])
+                parent = parent if parent.is_absolute() else root / parent
+                file = (parent.parent if parent.name in ("lib.rs", "mod.rs", "main.rs")
+                        else parent.parent / parent.stem) / "formal.rs"
+                trait_name = public_path(trait["doc"], trait["id"])
+            else:
+                file = Path(trait["item"]["span"]["filename"])
+                file = file if file.is_absolute() else root / file
+                trait_name = name
+            short = impl["ty_path"].split("::")[-1]
+            if imports(file.read_text() if file.exists() else "", short):
+                ty_name = short
+            elif ty_crate == crate_of[host if beside else lpid]:
+                ty_name = "crate::" + "::".join(impl["ty_path"].split("::")[1:])
+            else:
+                owner = impl["doc"] if crate_of[impl["pid"]] == ty_crate else None
+                ty_name = (public_path(owner, impl["ty"]["id"]) if owner else None) \
+                    or impl["ty_path"]
+            methods = []
+            for method in trait["required"]:
+                span = method["span"]
+                signature = textwrap.dedent(source_text(root, span["filename"], span["begin"],
+                                                        span["end"])).rstrip().rstrip(";")
+                methods.append(textwrap.indent(signature, "    ")
+                               + " {\n        todo!()\n    }\n")
+            base = trait["base"].split("::")[-1]
+            todo = ("Replace\n/// each `todo!()` with what production computes, then prove the laws "
+                    "with\n/// `cargo lawful check`.\n") if methods else (
+                "Prove its\n/// laws with `cargo lawful check`, or remove it if they do not hold "
+                "of the type.\n")
+            template = (f"/// Scaffolded by `cargo lawful init`: `{short}` implements `{base}`. "
+                        + todo
+                        + ("#[allow(unused_variables, reason = \"a template of cargo lawful init\")]\n"
+                           if methods else "")
+                        + f"impl {trait_name} for {ty_name} {{"
+                        + ("\n" + "\n".join(methods) if methods else "") + "}\n")
+            after = None if beside else trait["item"]["span"]["end"][0]
+            edits.setdefault(file, []).append((after, template, parent))
+            done.add((trait["path"], impl["ty_path"]))
+            shown = file.relative_to(root) if file.is_relative_to(root) else file
+            status("Scaffolded", f"{name} for {impl['ty_path']} in {shown}")
+    for file, items in edits.items():
+        lines = file.read_text().splitlines(keepends=True) if file.exists() else \
+            ["//! Implementations of lawful traits, scaffolded by `cargo lawful init`.\n"]
+        # Reversed, so templates after the same line keep their order.
+        for after, template, _ in sorted(reversed([i for i in items if i[0] is not None]),
+                                         key=lambda i: -i[0]):
+            lines[after:after] = ["\n", template]
+        text = "".join(lines)
+        for after, template, _ in items:
+            if after is None:
+                text = text.rstrip("\n") + "\n\n" + template
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+        for _, _, parent in items:
+            if parent:
+                insert_mod(parent, "formal")
+
+
 def init(root, out, metadata, selected):
     """Write a lawful.toml when there is none; derive its -abstract-externals from an extraction
     without them; then extract with them and list the opaque functions."""
@@ -1511,6 +1762,7 @@ def init(root, out, metadata, selected):
         path.write_text(SKELETON)
         status("Created", f"{path}")
     cfg = resolve(root, metadata, config(root))
+    scaffold_impls(root, out, cfg, selected)
     bare = without_assumptions(cfg)
     pipeline("track-claims", root, out, bare, selected, metadata)
     pipeline("extract", root, out, bare, selected, metadata)
