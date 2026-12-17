@@ -85,6 +85,14 @@ class Scaffold(unittest.TestCase):
             text = lawful.source_text(Path(root), "a.rs", [2, 5], [4, 13])
         self.assertEqual(text, "    fn f(\n        x: u64,\n    ) -> u64;")
 
+    def test_generic_header(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "a.rs").write_text(
+                "impl<T, F: Fn() -> u8> Blocks for H<T, F>\nwhere\n    T: S,\n{\n    type B = u8;\n}\n")
+            header = lawful.generic_header(Path(root), dict(filename="a.rs", begin=[1, 1],
+                                                            end=[6, 1]), "LawfulX")
+        self.assertEqual(header, "impl<T, F: Fn() -> u8> LawfulX for H<T, F>\nwhere\n    T: S,\n{")
+
     def test_public_path_follows_reexports(self):
         doc = dict(root=0, paths={"3": dict(path=["k", "faults", "N3f1"])}, index={
             "0": dict(name="k", visibility="public", inner=dict(module=dict(items=[1, 2]))),

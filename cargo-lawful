@@ -1583,6 +1583,29 @@ def insert_mod(path, name):
     path.write_text(head + f"\n\nmod {name};\n" + ("\n" + text[at:] if test else ""))
 
 
+def generic_header(root, span, trait_name):
+    """The header of a generic implementation of a base, with its generics, type and where
+    clause, for the lawful trait instead: impl<T: B> Base for S<T> { becomes
+    impl<T: B> LawfulTrait for S<T> {."""
+    text = textwrap.dedent(source_text(root, span["filename"], span["begin"], span["end"]))
+    text = text[:text.index("{") + 1]
+    i = text.index("impl") + 4
+    depth, start = 0, None
+    while i < len(text):
+        ch = text[i]
+        if ch == "<":
+            depth += 1
+        elif ch == ">" and text[i - 1] != "-":
+            depth -= 1
+            if depth == 0 and start is None:
+                start = i + 1
+        elif depth == 0 and start is None and not ch.isspace():
+            start = i
+        if start is not None and depth == 0 and text.startswith(" for ", i):
+            return text[:start].rstrip() + " " + trait_name + text[i:]
+        i += 1
+    raise ValueError(f"cannot parse the implementation at {span['filename']}:{span['begin'][0]}")
+
 def stubs(root, required):
     """The required methods, with the signatures of their declarations and todo!() bodies."""
     methods = []
@@ -1701,13 +1724,14 @@ def scaffold_impls(root, out, cfg, selected):
                               ty=ty, ty_path="::".join(known["path"]) if known else ty["path"],
                               generic=bool(impl["generics"]["params"] or ty["args"])))
     done = {(i["trait"], i["ty_path"]) for i in impls}
-    edits = {}
+    # Files of generic templates beside their type, which name what the parent module names.
+    edits, glob, editions = {}, set(), {}
     for trait in traits:
         name = trait["item"]["name"]
         for impl in sorted(impls, key=lambda i: i["ty_path"]):
             if impl["trait"] != trait["base"] or (trait["path"], impl["ty_path"]) in done                     or not {impl["pid"], trait["pid"]} & chosen:
                 continue
-            if impl["generic"]:
+            if impl["generic"] and impl["pid"] not in chosen:
                 status("Skipped", f"{name} for generic {impl['ty_path']}: write it by hand",
                        "1;33")
                 continue
@@ -1752,7 +1776,8 @@ def scaffold_impls(root, out, cfg, selected):
                         + todo
                         + ("#[allow(unused_variables, reason = \"a template of cargo lawful init\")]\n"
                            if methods else "")
-                        + f"impl {trait_name} for {ty_name} {{"
+                        + (generic_header(root, impl["item"]["span"], trait_name)
+                           if impl["generic"] else f"impl {trait_name} for {ty_name} {{")
                         + ("\n" + "\n".join(methods) if methods else "") + "}\n")
             for c in trait["constraints"]:
                 bound = next((i for i in impls if i["trait"] == c["bound"]
@@ -1783,12 +1808,18 @@ def scaffold_impls(root, out, cfg, selected):
                              + ("\n" + "\n".join(cmethods) if cmethods else "") + "}\n")
             after = None if beside else trait["item"]["span"]["end"][0]
             edits.setdefault(file, []).append((after, template, parent))
+            if impl["generic"] and beside:
+                glob.add(file)
+            editions[file] = by_id[host if beside else lpid]["edition"]
             done.add((trait["path"], impl["ty_path"]))
             shown = file.relative_to(root) if file.is_relative_to(root) else file
             status("Scaffolded", f"{name} for {impl['ty_path']} in {shown}")
     for file, items in edits.items():
         lines = file.read_text().splitlines(keepends=True) if file.exists() else \
             ["//! Implementations of lawful traits, scaffolded by `cargo lawful init`.\n"]
+        if file in glob and not any(re.match(r"\s*use super::\*;", line) for line in lines):
+            at = next((i for i, line in enumerate(lines) if not line.startswith("//!")), len(lines))
+            lines[at:at] = ["\n", "use super::*;\n"]
         # Reversed, so templates after the same line keep their order.
         for after, template, _ in sorted(reversed([i for i in items if i[0] is not None]),
                                          key=lambda i: -i[0]):
@@ -1802,6 +1833,8 @@ def scaffold_impls(root, out, cfg, selected):
         for _, _, parent in items:
             if parent:
                 insert_mod(parent, "formal")
+        # Lay out the templates as rustfmt does; the configuration of the workspace applies.
+        run(root, "rustfmt", "--edition", editions[file], file, check=False)
 
 
 def init(root, out, metadata, selected):
