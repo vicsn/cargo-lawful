@@ -22,7 +22,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.11.0"
+VERSION = "0.12.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "proofs"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
@@ -672,19 +672,24 @@ def contracts_of(lean, entry):
     return json.loads(CONTRACTS.search(output).group(1))
 
 
-def contracts_module(entry, contracts, body, spec):
-    """The text of Contracts.lean with the theorem holds of each contract, whose proof is
-    body(contract), followed by its step spec when spec(contract), and the line of each holds."""
-    lines = ["import LawfulCheck.Auto", "import LawfulCheck.Contract", f"import {entry['lib']}.Gen.Funs",
-             "", "-- Written by cargo lawful: prove each contract, replacing skip. A proved contract",
-             "-- is a step spec of the function it calls first, for the contracts after it and the laws.", ""]
+def contracts_module(entry, groups, body, spec, prefix=None):
+    """The text of Contracts.lean and the line of each theorem holds: for each group of contracts,
+    the theorem holds of each, whose proof is body(contract), then the step spec of each for which
+    spec(contract). After prefix, the text of an existing Contracts.lean, if given. Each group is
+    proved with the specs of the groups before it only, as lawful_auto proved it."""
+    lines = (prefix.rstrip("\n").split("\n") + [""]) if prefix is not None else [
+        "import LawfulCheck.Auto", "import LawfulCheck.Contract", f"import {entry['lib']}.Gen.Funs",
+        "", "-- Written by cargo lawful: prove each contract, replacing skip. A proved contract",
+        "-- is a step spec of the function it calls first, for the contracts after it and the laws.", ""]
     at = {}
-    for c in contracts:
-        at[len(lines) + 2] = c
-        lines += [HEARTBEATS, f"theorem {c}.holds : claim% {c} := by", f"  {body(c)}", ""]
-        if spec(c):
-            lines += [f"@[step] theorem {c}.spec : contract_spec% {c} := by",
-                      f"  contract_spec_of {c}.holds", ""]
+    for group in groups:
+        for c in group:
+            at[len(lines) + 2] = c
+            lines += [HEARTBEATS, f"theorem {c}.holds : claim% {c} := by", f"  {body(c)}", ""]
+        for c in group:
+            if spec(c):
+                lines += [f"@[step] theorem {c}.spec : contract_spec% {c} := by",
+                          f"  contract_spec_of {c}.holds", ""]
     return "\n".join(lines), at
 
 
@@ -722,32 +727,41 @@ def closed(output, name, at):
 
 
 def scaffold_contracts(root, out, cfg, entry):
-    """Contracts.lean, with the theorem of every contract. lawful_auto is tried on each, again and
-    again while it closes more: a closed contract is a step spec for the others."""
+    """Contracts.lean, with the theorem of every contract, or the theorems of the contracts that an
+    existing Contracts.lean lacks, after it. lawful_auto is tried on each, again and again while it
+    closes more: a closed contract is a step spec for the others. Returns the text the laws are
+    tried with, or None when there is nothing to add."""
     proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
+    existing = (proofs / "Contracts.lean").read_text() if (proofs / "Contracts.lean").exists() else None
     (out / "empty").mkdir(exist_ok=True)
     found = contracts_of(project(root, out, cfg, [dict(entry, proofs=str(out / "empty"))]), entry)
+    if existing is not None:
+        found = [c for c in found if f"{c['contract']}.holds" not in existing]
+        if not found:
+            return None
     contracts = [c["contract"] for c in found]
     has_spec = {c["contract"] for c in found if c["spec"]}
-    proved = []
+    rounds = []
     while True:
+        proved = [c for r in rounds for c in r]
         rest = [c for c in contracts if c not in proved]
-        text, at = contracts_module(entry, proved + rest,
+        text, at = contracts_module(entry, rounds + [rest],
                                     lambda c: "lawful_auto" if c in proved else "first | lawful_auto | sorry",
-                                    lambda c: c in proved and c in has_spec)
+                                    lambda c: c in proved and c in has_spec, existing)
         new = [c for c in rest if c in closed(trial_build(root, out, cfg, entry, "Contracts", text),
                                               "Contracts", at)]
         if not new:
             break
-        proved += new
-    ordered = proved + [c for c in contracts if c not in proved]
-    text, _ = contracts_module(entry, ordered, lambda c: "lawful_auto" if c in proved else "skip",
-                               lambda c: c in has_spec)
+        rounds.append(new)
+    proved = [c for r in rounds for c in r]
+    groups = rounds + [[c for c in contracts if c not in proved]]
+    text, _ = contracts_module(entry, groups, lambda c: "lawful_auto" if c in proved else "skip",
+                               lambda c: c in has_spec, existing)
     proofs.mkdir(parents=True, exist_ok=True)
     (proofs / "Contracts.lean").write_text(text)
     # What the laws may use while the open contracts are unproved: the specs of the proved ones.
-    trial, _ = contracts_module(entry, ordered, lambda c: "lawful_auto" if c in proved else "sorry",
-                                lambda c: c in proved and c in has_spec)
+    trial, _ = contracts_module(entry, groups, lambda c: "lawful_auto" if c in proved else "sorry",
+                                lambda c: c in proved and c in has_spec, existing)
     status("Scaffolded", f"{len(contracts) - len(proved)} open contracts in {proofs / 'Contracts.lean'}, "
            f"{len(proved)} closed by lawful_auto")
     return trial
@@ -1602,7 +1616,7 @@ def pipeline(action, root, out, cfg, selected, metadata):
                 root, out, cfg, by_name[entry["package"]], entry)
             save(receipt_path, receipt)
             fresh, trial = not proofs_of(entry).exists(), None
-            if entry.get("contracts") and not (proofs_of(entry) / "Contracts.lean").exists():
+            if entry.get("contracts"):
                 trial = scaffold_contracts(root, out, cfg, entry)
             if fresh:
                 scaffold(root, out, cfg, entry, trial)

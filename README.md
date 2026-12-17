@@ -75,7 +75,8 @@ this precisely.
   and contracts and swapping in the [models](#models-of-dependencies), then with Aeneas into
   `gen/<package>/`, repairing each failure with a [derived option](#what-cargo-lawful-derives)
   until Lean builds the extraction. For a package without proofs, it writes `Holds.lean` and
-  `Contracts.lean` with one goal each, tried with [`lawful_auto`](#automation).
+  `Contracts.lean` with one goal each, tried with [`lawful_auto`](#automation); it adds the
+  goals of new contracts to an existing `Contracts.lean`.
 * `prove` builds the proofs against the fresh extraction ([What Lean checks](#what-lean-checks)).
 * `status` reports whether the extraction and the proofs are current.
 * `check` runs `track-claims`, `extract` and `prove` in order and stops on the first
@@ -98,7 +99,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.11.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.12.0"              # the version of cargo lawful (cargo lawful --version)
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
 ]
@@ -189,18 +190,20 @@ body is `ok source`; assume what is deep and only has to return.
 goal about the extraction without help:
 
 1. A goal `∃ v, f = ok v`, `∃ v, f = ok v ∧ P v` or `f = ok v` becomes a spec, which `step*`
-   uses.
-2. It unfolds the extracted definitions in the goal, then `step*` steps through the program with
-   the `@[step]` specs and the hypotheses.
-3. Where `step*` stops, it unfolds the models of Rust functions of the Aeneas library and runs
-   `step*` again (twice).
-4. It closes each goal left with `scalar_tac`, `simp_all`, `agrind`, `grind` or `aesop`, or fails.
+   uses, and it unfolds the function the goal is about.
+2. It executes the program symbolically: `step*` steps with the `@[step]` specs and the
+   hypotheses in spec form, and where it stops, the first call of the program decides the next
+   move: split an `if` or a `match` (by lemmas, not `simp`, which large programs defeat), take
+   apart a pair, prove a loop by induction (see [Loops](#loops)), or unfold an extracted function,
+   a trait implementation or a model of a Rust function, on demand.
+3. It closes each goal left with `scalar_tac` (after evaluating constants), `simp_all`,
+   `agrind`, `grind`, `aesop` or a case split on the Boolean atoms, or fails.
 
 `extract` tries it on every law and contract of a package without proofs, and keeps what it
 closes. On the block encoding of Tempo, without hints, it closed 22 of the 75 lemmas of a
 hand-written proof and 77 of its 101 `have` steps; aesop alone closed 11 lemmas, and Duper and
-lean-auto none that it did not. It also proves the three contracts there. Use it on each lemma
-and `have` before writing a proof by hand.
+lean-auto none that it did not. It also proves four contracts there, among them the bounds of
+`alloy_rlp`'s `Header::decode`. Use it on each lemma and `have` before writing a proof by hand.
 
 ### Contracts
 
@@ -221,7 +224,8 @@ fn contract_canonical_stays_required(rule: EncodingRule, timestamp: u64, later: 
 ```
 
 A contract is a proof obligation, not an assumption ([What Lean checks](#what-lean-checks)).
-`extract` writes `Contracts.lean` with the theorem of every contract, tries `lawful_auto` on
+`extract` writes `Contracts.lean` with the theorem of every contract (or adds those it lacks),
+tries `lawful_auto` on
 them again and again while it closes more, and after each writes
 `@[step] theorem <contract>.spec : contract_spec% <contract>`: the contract as a step spec of the
 function it calls first, `f xs ⦃ r => k r = ok true ⦄` with the precondition as a hypothesis,
@@ -295,7 +299,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.11.0"
+version = "0.12.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

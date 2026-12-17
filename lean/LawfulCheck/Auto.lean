@@ -12,15 +12,12 @@ Checked, and not trusted: a proof that uses these tactics is checked by Lean lik
 
 0. It introduces the universally quantified variables and the hypotheses.
 1. `lawful_wp` states a goal `∃ v, f = ok v`, `∃ v, f = ok v ∧ P v` or `f = ok v` as a spec, which
-   `step*` can use.
-2. `lawful_unfold` unfolds the extracted definitions (of a module `<Lib>.Gen.Funs`) that occur in
-   the goal.
-3. `step*` steps through the program with the `@[step]` specs and the hypotheses in spec form.
-4. Where `step*` stops, `lawful_unfold_models` unfolds the models of Rust functions of the Aeneas
-   library (`@[rust_fun]`) in the goal, and `step*` runs again, twice.
-5. Where the program calls a loop, `lawful_loop` applies induction over its iterations (see
-   below), and the steps above run again on the body of the loop, twice for nested loops.
-6. `lawful_finish` closes each goal left with `scalar_tac`, `simp_all`, `agrind`, `grind` or `aesop`.
+   `step*` can use, and `lawful_unfold_top` unfolds the function the goal is about.
+2. `lawful_run` executes the program symbolically: `step*` steps with the `@[step]` specs and the hypotheses
+   in spec form; where it stops, the first call of the program decides the next move: split an
+   `if` or a `match`, prove a loop by induction over its iterations (`lawful_loop`), or unfold an
+   extracted function or a model of a Rust function (with the attribute `rust_fun`), on demand.
+3. `lawful_finish` closes each goal left with `scalar_tac`, `simp_all`, `agrind`, `grind` or `aesop`.
 
 It fails if a goal is left. Use it on each law, lemma and `have` before writing a proof by hand.
 -/
@@ -40,6 +37,19 @@ theorem loop_induction {σ : Type u} {α : Type v} (F : σ → Result α) (μ : 
   | _ n ih =>
     intro hs
     exact step s hs fun s' hs' hlt => ih (μ s') (h ▸ hlt) s' rfl hs'
+
+open Aeneas Aeneas.Std in
+/-- Splits a program on an `if`. -/
+theorem spec_ite {α : Type _} {c : Prop} [Decidable c] {a b : Result α} {P : α → Prop}
+    (ht : c → a ⦃ P ⦄) (he : ¬c → b ⦃ P ⦄) : (if c then a else b) ⦃ P ⦄ := by
+  split <;> simp_all
+
+open Aeneas Aeneas.Std in
+/-- Splits a program that starts with an `if`. -/
+theorem spec_bind_ite {α β : Type _} {c : Prop} [Decidable c] {a b : Result α} {k : α → Result β}
+    {P : β → Prop} (ht : c → (do let x ← a; k x) ⦃ P ⦄) (he : ¬c → (do let x ← b; k x) ⦃ P ⦄) :
+    (do let x ← (if c then a else b); k x) ⦃ P ⦄ := by
+  split <;> simp_all
 
 open Lean Elab Tactic Meta
 
@@ -89,6 +99,16 @@ meta def models (env : Environment) : Std.HashSet Name :=
 
 /-- Unfolds the extracted definitions that occur in the goal. -/
 elab "lawful_unfold" : tactic => unfoldWhere "lawful_unfold" isExtracted
+
+/-- Unfolds the extracted function a goal `f xs = ...` or `f xs ⦃ P ⦄` is about, and nothing else. -/
+elab "lawful_unfold_top" : tactic => withMainContext do
+  let env ← getEnv
+  let t ← whnfR (← instantiateMVars (← getMainTarget))
+  let m := if t.isAppOfArity ``Aeneas.Std.WP.spec 3 then t.getArg! 1
+    else if let some (_, lhs, _) := t.eq? then lhs else t
+  let .const c _ := m.getAppFn | throwError "lawful_unfold_top: no function"
+  unless isExtracted env c && !(← isRecursive c) do throwError "lawful_unfold_top: {c}"
+  evalTactic (← `(tactic| unfold $(mkIdent c):ident))
 
 /-- Unfolds the extracted definitions and the models of Rust functions that occur in the goal. -/
 elab "lawful_unfold_models" : tactic => do
@@ -230,26 +250,129 @@ macro "lawful_wp" : tactic =>
     | (apply LawfulCheck.exists_of_spec)
     | (apply LawfulCheck.ok_of_spec))
 
-/-- Closes a goal with one of `scalar_tac`, `simp_all`, `agrind`, `grind` and `aesop`, which may
+/-- The Boolean atoms of `e`: its subterms of type `Bool` that are variables or applications other than the
+Boolean connectives and comparisons. -/
+meta def boolAtoms (e : Expr) : MetaM (Array Expr) := do
+  let connectives := [``and, ``or, ``not, ``bne, ``BEq.beq, ``Decidable.decide, ``xor,
+    ``Bool.true, ``Bool.false, ``Bool.and, ``Bool.or, ``Bool.not, ``Bool.xor, ``ite, ``dite]
+  let rec visit (x : Expr) (acc : Array Expr) : MetaM (Array Expr) := do
+    if x.hasLooseBVars then return acc
+    let acc ← match x with
+      | .app f a => do visit a (← visit f acc)
+      | .mdata _ b => visit b acc
+      | _ => pure acc
+    if x.isFVar || x.isApp then
+      if let .const c _ := x.getAppFn then
+        if connectives.contains c then return acc
+      if (← try isDefEq (← inferType x) (mkConst ``Bool) catch _ => pure false) && !acc.contains x then
+        return acc.push x
+    return acc
+  visit e #[]
+
+/-- Splits on the Boolean atoms of the goal and of the hypotheses, at most four, and closes each case
+with `simp_all`. -/
+elab "lawful_bool_cases" : tactic => withMainContext do
+  let mut atoms : Array Expr := #[]
+  for e in (← getLCtx).getFVars.toList ++ [← getMainTarget] do
+    let ty ← if e == (← getMainTarget) then pure e else inferType e
+    if (← inferType ty).isProp then
+      for a in ← boolAtoms (← instantiateMVars ty) do
+        unless atoms.contains a do atoms := atoms.push a
+  if atoms.isEmpty || atoms.size > 4 then throwError "lawful_bool_cases: {atoms.size} atoms"
+  for a in atoms do
+    let stx ← Lean.PrettyPrinter.delab a
+    evalTactic (← `(tactic| all_goals cases _ : $stx))
+  evalTactic (← `(tactic| all_goals simp_all))
+  unless (← getGoals).isEmpty do throwError "lawful_bool_cases: goals left"
+
+/-- Closes a goal with one of `scalar_tac, `simp_all`, `agrind`, `grind` and `aesop`, which may
 call `scalar_tac` on the goals it splits into. -/
 macro "lawful_finish" : tactic => `(tactic| first
   | done
   | scalar_tac
+  | (simp only [global_simps] at *; scalar_tac)
   | (simp_all; done)
   | agrind
   | grind
-  | (aesop (add unsafe 80% (by scalar_tac)) (config := { terminal := true })))
+  | (aesop (add unsafe 80% (by scalar_tac)) (config := { terminal := true }))
+  | lawful_bool_cases)
 
-/-- Steps through the program, and splits on an `if` or a `match` where `step*` stops. -/
-macro "lawful_steps" : tactic => `(tactic| ((try step*) <;> (try split) <;> (try step*) <;> (try split) <;>
-  (try step*) <;> (try split) <;> (try step*)))
+/-- The first call of a program: the program, or the first call of the first part of a `bind`. -/
+meta partial def firstCall (e : Expr) : Expr :=
+  if e.isAppOfArity ``Bind.bind 6 then firstCall (e.getArg! 4)
+  else if e.isAppOfArity ``Aeneas.Std.bind 4 then firstCall (e.getArg! 2)
+  else e
 
-/-- States the goal as a spec where it can, unfolds and steps through the program. -/
-macro "lawful_core" : tactic => `(tactic| ((try lawful_wp) <;> (try lawful_unfold) <;> lawful_steps <;>
-  (try lawful_unfold_models) <;> lawful_steps <;> (try lawful_unfold_models) <;> lawful_steps))
+/-- One move on a goal `m ⦃ P ⦄` where `step*` stopped, chosen by the first call of `m`: split an
+`if` or a `match`, start an induction over a loop, or unfold an extracted function or a model of a
+Rust function. Whether it moved. -/
+meta def lawfulMove : TacticM Bool := withMainContext do
+  let env ← getEnv
+  let t ← whnfR (← instantiateMVars (← getMainTarget))
+  unless t.isAppOfArity ``Aeneas.Std.WP.spec 3 do return false
+  let call := firstCall (t.getArg! 1)
+  let .const c _ := call.getAppFn | return false
+  let attempt (tac : TacticM Unit) : TacticM Bool := do
+    let s ← saveState
+    try tac; return true catch _ => s.restore; return false
+  if c == ``ite then
+    return ← attempt (evalTactic (← `(tactic| first
+      | refine LawfulCheck.spec_bind_ite (fun _ => ?_) (fun _ => ?_)
+      | refine LawfulCheck.spec_ite (fun _ => ?_) (fun _ => ?_))))
+  if let some info ← getMatcherInfo? c then
+    -- A match on a variable: case on it, then reduce the match.
+    if let some d := call.getArg? (info.numParams + 1) then
+      if d.isFVar then
+        if ← attempt (do
+            let gs ← (← getMainGoal).cases d.fvarId!
+            setGoals (gs.map (·.mvarId)).toList
+            evalTactic (← `(tactic| all_goals dsimp only))) then
+          return true
+    return ← attempt (evalTactic (← `(tactic| split)))
+  if c == ``dite then
+    return ← attempt (evalTactic (← `(tactic| split)))
+  -- A pattern `let (a, b) := p`, which Aeneas writes `uncurry (fun a b => ...) p`: case on `p`.
+  if c == ``Aeneas.Std.uncurry && call.getAppNumArgs == 5 then
+    return ← attempt (do
+      let p := call.getArg! 4
+      if p.isFVar then
+        let gs ← (← getMainGoal).cases p.fvarId!
+        setGoals (gs.map (·.mvarId)).toList
+      evalTactic (← `(tactic| all_goals rw [Aeneas.Std.uncurry_apply_pair])))
+  if ← isRecursive c then
+    return ← attempt (evalTactic (← `(tactic| lawful_loop)))
+  if isExtracted env c || (models env).contains c then
+    return ← attempt (evalTactic (← `(tactic| unfold $(mkIdent c):ident)))
+  -- A method of an extracted trait implementation: unfold the implementation.
+  if let some info ← getProjectionFnInfo? c then
+    if let some major := call.getArg? info.numParams then
+      if let .const d _ := major.getAppFn then
+        if isExtracted env d then
+          return ← attempt (evalTactic (← `(tactic| simp only [$(mkIdent d):ident])))
+  return false
+
+/-- Symbolic execution: on each goal, `step*` as far as the specs go, then one move (see
+`lawfulMove`), again and again while something moves, at most `fuel` times. -/
+meta partial def lawfulRun (fuel : Nat) : TacticM Unit := do
+  if fuel == 0 then return
+  let mut next : Array MVarId := #[]
+  let mut moved := false
+  for g in ← getGoals do
+    if ← g.isAssigned then continue
+    setGoals [g]
+    try evalTactic (← `(tactic| step*)) catch _ => pure ()
+    for g' in ← getGoals do
+      setGoals [g']
+      if ← lawfulMove then moved := true
+      next := next ++ (← getGoals).toArray
+  setGoals next.toList
+  if moved then lawfulRun (fuel - 1)
+
+/-- Steps through the program of each goal, splitting, unfolding and inducting on demand. -/
+elab "lawful_run" : tactic => lawfulRun 64
 
 /-- Closes a goal about extracted code without help, or fails. See the module documentation. -/
-macro "lawful_auto" : tactic => `(tactic| (intros; lawful_core <;> (try (lawful_loop <;> lawful_core)) <;>
-  (try (lawful_loop <;> lawful_core)) <;> lawful_finish))
+macro "lawful_auto" : tactic => `(tactic| (intros; (try lawful_wp) <;> (try lawful_unfold_top) <;> lawful_run <;>
+  lawful_finish))
 
 end LawfulCheck
