@@ -1242,30 +1242,65 @@ def derive_assumptions(root, out, cfg, package, entry):
     """The opaque functions that the laws reach: a function the laws call must return for a law
     to return true. Charon translates with --monomorphize from the lawful implementations, so
     each call is resolved to the function it runs and only the functions the laws reach are
-    translated. The modeled crates and the standard library (modeled in Aeneas's library) are
-    left out, and so are the glue functions of the compiler (drops)."""
+    translated. The standard library (modeled in Aeneas's library), the modeled crates and the
+    glue of the compiler (drops) are left out.
+
+    The standard library also calls back into the crate: PartialEq::ne calls eq, Option::map
+    its closure. A translation that leaves its bodies opaque misses those calls, and one that
+    extracts them misses the calls of bodies Charon fails on. The list is the union of both:
+    every opaque function of the first, and of the second those that code outside the standard
+    library calls, as the standard library itself reaches libc and the like."""
     charon, _ = tools_paths(cfg)
     derived = (load(out / "derived.json") or {}).get("charon", {}).get(entry["package"], [])
     models = build_models(root, out, cfg)
-    llbc = out / f"{package['crate']}.mono.llbc"
-    progress = Progress("Deriving")
-    # The preset of Aeneas shares tuple declarations, which --monomorphize cannot.
-    run(root, charon, "cargo", "--monomorphize", "--dest-file", llbc,
-        *charon_options(cfg, package, entry, models, derived),
-        CARGO_TARGET_DIR=out / "cache/charon", progress=progress)
-    progress.clear()
-    crate = json.loads(llbc.read_bytes())["translated"]
     skip = STD | {c.replace("-", "_") for c in cfg["models"].get("crates", [])}
+    progress = Progress("Deriving")
     found = set()
-    for decl in crate["fun_decls"]:
-        if not decl or isinstance(decl["body"], dict) and (
-                "Structured" in decl["body"] or "Unstructured" in decl["body"]):
+    for step, extra in enumerate(([], ["--include=core::*", "--include=alloc::*",
+                                       "--include=std::*"])):
+        llbc = out / f"{package['crate']}.mono{step}.llbc"
+        # The preset of Aeneas shares tuple declarations, which --monomorphize cannot.
+        run(root, charon, "cargo", "--monomorphize", *extra, "--dest-file", llbc,
+            *charon_options(cfg, package, entry, models, derived),
+            CARGO_TARGET_DIR=out / "cache/charon", progress=progress,
+            span=(step / 2, (step + 1) / 2))
+        crate = json.loads(llbc.read_bytes())["translated"]
+        funs = {f["def_id"]: f for f in crate["fun_decls"] if f}
+
+        def has_body(f):
+            return isinstance(f["body"], dict) and ("Structured" in f["body"]
+                                                     or "Unstructured" in f["body"])
+
+        def crate_of(f):
+            return f["item_meta"]["name"][0].get("Ident", [""])[0]
+
+        def assumed(f):
+            name = f["item_meta"]["name"]
+            if has_body(f) or crate_of(f) in skip or any("Builtin" in e for e in name):
+                return None
+            return "::".join(e["Ident"][0] if "Ident" in e else "_" for e in name
+                             if "Instantiated" not in e)
+
+        if not extra:
+            found |= {p for f in funs.values() if (p := assumed(f))}
             continue
-        name = decl["item_meta"]["name"]
-        if any("Builtin" in e for e in name) or name[0].get("Ident", [""])[0] in skip:
-            continue
-        found.add("::".join(e["Ident"][0] if "Ident" in e else "_" for e in name
-                            if "Instantiated" not in e))
+        traits = tuple(i["trait"] + "::" for i in entry["impls"])
+        roots = [i for i, f in funs.items() if f["item_meta"].get("started_from")
+                 or name_pattern(f["item_meta"]["name"]).startswith(traits)]
+        seen, todo = set(), [(r, None) for r in roots]
+        while todo:
+            i, caller = todo.pop()
+            f = funs.get(i)
+            if not f:
+                continue
+            if not has_body(f):
+                if (p := assumed(f)) and caller is not None and crate_of(funs[caller]) not in STD:
+                    found.add(p)
+                continue
+            if i not in seen:
+                seen.add(i)
+                todo += [(int(x), i) for x in re.findall(r'"Fun": (\d+)', json.dumps(f["body"]))]
+    progress.clear()
     return sorted(found)
 
 

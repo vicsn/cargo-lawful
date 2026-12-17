@@ -144,7 +144,12 @@ from the lawful implementations (the Charon of vicsn's `rust-models` branch star
 methods of a trait implementation in this mode), so that each call resolves to the function it
 runs and only what the laws reach is translated, from an extraction without the old list. The
 opaque functions of that translation are the list, less those of the standard library (modeled
-in Aeneas's library) and of the modeled crates. The list may keep a function that is called only where no input
+in Aeneas's library) and of the modeled crates. The standard library also calls back into the
+crate (`PartialEq::ne` calls `eq`), which a translation that leaves its bodies opaque misses, so
+`init` translates a second time with them and adds the opaque functions that code outside the
+standard library calls there. A function the derivation still misses stays an `opaque`
+constant, of which nothing is assumed: the proof of a law that needs it fails rather than
+assumes too much. The list may keep a function that is called only where no input
 reaches: proving the law does not need that one.
 
 To audit an entry, find the function (`Externals` in `<output>/gen/<package>/Types.lean` lists
