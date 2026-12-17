@@ -1583,6 +1583,16 @@ def insert_mod(path, name):
     path.write_text(head + f"\n\nmod {name};\n" + ("\n" + text[at:] if test else ""))
 
 
+def stubs(root, required):
+    """The required methods, with the signatures of their declarations and todo!() bodies."""
+    methods = []
+    for method in required:
+        span = method["span"]
+        signature = textwrap.dedent(source_text(root, span["filename"], span["begin"],
+                                                span["end"])).rstrip().rstrip(";")
+        methods.append(textwrap.indent(signature, "    ") + " {\n        todo!()\n    }\n")
+    return methods
+
 def scaffold_impls(root, out, cfg, selected):
     """Write a template implementation of each Lawful* trait for each type that implements the
     trait's base, its first supertrait that is not lawful itself (Block for LawfulBlock), when
@@ -1649,10 +1659,25 @@ def scaffold_impls(root, out, cfg, selected):
             required = [doc["index"][str(i)] for i in trait["items"]
                         if ((doc["index"].get(str(i)) or {}).get("inner") or {}).get("function")
                         and not doc["index"][str(i)]["inner"]["function"]["has_body"]]
+            # Lawful bounds on associated types of other supertraits: Read<Cfg: LawfulBlockCfg<Self>>.
+            constraints = []
+            for bound in trait["bounds"]:
+                outer = (bound.get("trait_bound") or {}).get("trait") or {}
+                if str(outer.get("id")) not in doc["paths"]:
+                    continue
+                for c in ((outer.get("args") or {}).get("angle_bracketed") or {}).get("constraints", []):
+                    for inner in ((c.get("binding") or {}).get("constraint") or []):
+                        t = (inner.get("trait_bound") or {}).get("trait")
+                        if t and t["path"].split("::")[-1].startswith("Lawful"):
+                            args = ((t.get("args") or {}).get("angle_bracketed") or {}).get("args", [])
+                            constraints.append(dict(
+                                bound="::".join(doc["paths"][str(outer["id"])]["path"]),
+                                name=c["name"], id=t["id"],
+                                args=[render(x.get("type"), doc["paths"]) for x in args]))
             traits.append(dict(pid=lpid, doc=doc, item=item, id=int(tid),
                                path="::".join(doc["paths"][tid]["path"]),
                                base="::".join(known["path"]), base_pid=by_crate.get(base_crate),
-                               required=required))
+                               required=required, constraints=constraints))
     if not traits:
         return
     bases = {t["base_pid"] for t in traits if t["base_pid"]} - chosen - lawful
@@ -1680,7 +1705,7 @@ def scaffold_impls(root, out, cfg, selected):
     for trait in traits:
         name = trait["item"]["name"]
         for impl in sorted(impls, key=lambda i: i["ty_path"]):
-            if impl["trait"] != trait["base"] or (trait["path"], impl["ty_path"]) in done:
+            if impl["trait"] != trait["base"] or (trait["path"], impl["ty_path"]) in done                     or not {impl["pid"], trait["pid"]} & chosen:
                 continue
             if impl["generic"]:
                 status("Skipped", f"{name} for generic {impl['ty_path']}: write it by hand",
@@ -1705,7 +1730,10 @@ def scaffold_impls(root, out, cfg, selected):
                 file = file if file.is_absolute() else root / file
                 trait_name = name
             short = impl["ty_path"].split("::")[-1]
-            if imports(file.read_text() if file.exists() else "", short):
+            defined = (impl["doc"]["index"].get(str(impl["ty"]["id"])) or {}).get("span") or {}
+            if beside and defined.get("filename") == impl["item"]["span"]["filename"]:
+                ty_name = "super::" + short
+            elif imports(file.read_text() if file.exists() else "", short):
                 ty_name = short
             elif ty_crate == crate_of[host if beside else lpid]:
                 ty_name = "crate::" + "::".join(impl["ty_path"].split("::")[1:])
@@ -1713,14 +1741,9 @@ def scaffold_impls(root, out, cfg, selected):
                 owner = impl["doc"] if crate_of[impl["pid"]] == ty_crate else None
                 ty_name = (public_path(owner, impl["ty"]["id"]) if owner else None) \
                     or impl["ty_path"]
-            methods = []
-            for method in trait["required"]:
-                span = method["span"]
-                signature = textwrap.dedent(source_text(root, span["filename"], span["begin"],
-                                                        span["end"])).rstrip().rstrip(";")
-                methods.append(textwrap.indent(signature, "    ")
-                               + " {\n        todo!()\n    }\n")
+            methods = stubs(root, trait["required"])
             base = trait["base"].split("::")[-1]
+            base = trait["base"] if base == short else base
             todo = ("Replace\n/// each `todo!()` with what production computes, then prove the laws "
                     "with\n/// `cargo lawful check`.\n") if methods else (
                 "Prove its\n/// laws with `cargo lawful check`, or remove it if they do not hold "
@@ -1731,6 +1754,33 @@ def scaffold_impls(root, out, cfg, selected):
                            if methods else "")
                         + f"impl {trait_name} for {ty_name} {{"
                         + ("\n" + "\n".join(methods) if methods else "") + "}\n")
+            for c in trait["constraints"]:
+                bound = next((i for i in impls if i["trait"] == c["bound"]
+                              and i["ty_path"] == impl["ty_path"]), None)
+                assoc = next((x for x in (impl["doc"]["index"].get(str(i)) for i in
+                                          bound["item"]["inner"]["impl"]["items"]) if bound
+                              and x and x["name"] == c["name"]
+                              and "assoc_type" in (x.get("inner") or {})), None) if bound else None
+                ctrait = trait["doc"]["index"].get(str(c["id"]))
+                if not assoc or not ctrait or not assoc["inner"]["assoc_type"].get("type"):
+                    status("Skipped", f"{ctrait['name'] if ctrait else c['id']} for the {c['name']} "
+                           f"of {impl['ty_path']}: write it by hand", "1;33")
+                    continue
+                target = render(assoc["inner"]["assoc_type"]["type"], impl["doc"]["paths"])
+                cname = public_path(trait["doc"], c["id"]) if beside else ctrait["name"]
+                args = ", ".join(ty_name if x == "Self" else x for x in c["args"])
+                cmethods = stubs(root, [trait["doc"]["index"][str(i)] for i in
+                                        ctrait["inner"]["trait"]["items"]
+                                        if ((trait["doc"]["index"].get(str(i)) or {}).get("inner")
+                                            or {}).get("function")
+                                        and not trait["doc"]["index"][str(i)]["inner"]["function"]["has_body"]])
+                template += (f"\n/// Scaffolded by `cargo lawful init`: `{name}` requires the `{c['name']}` of "
+                             f"`{short}`\n/// to implement `{ctrait['name']}`. Its defaults say the laws hold "
+                             "of every value: override\n/// a method where they do not.\n"
+                             + ("#[allow(unused_variables, reason = \"a template of cargo lawful init\")]\n"
+                                if cmethods else "")
+                             + f"impl {cname}{'<' + args + '>' if args else ''} for {target} {{"
+                             + ("\n" + "\n".join(cmethods) if cmethods else "") + "}\n")
             after = None if beside else trait["item"]["span"]["end"][0]
             edits.setdefault(file, []).append((after, template, parent))
             done.add((trait["path"], impl["ty_path"]))
