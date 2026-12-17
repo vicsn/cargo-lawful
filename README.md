@@ -65,7 +65,7 @@ human reviews, and what cannot be derived, such as the bodies the proofs read (`
 
 ```toml
 # The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.8.0"
+version = "0.9.0"
 # Options of Charon that cargo lawful does not derive: the bodies of functions of dependencies
 # that the proofs read (full crate names, no crate::).
 charon = [
@@ -164,7 +164,7 @@ them with their types), and check that it and what it calls read no hidden state
 `LawfulCheck.Auto` (checked, not trusted) has the tactic `lawful_auto`, which tries to close a
 goal about the extraction without help:
 
-1. A goal `∃ v, f = ok v ∧ P v` or `f = ok v` becomes the spec `f ⦃ P ⦄`, which Aeneas's
+1. A goal `∃ v, f = ok v`, `∃ v, f = ok v ∧ P v` or `f = ok v` becomes a spec, which Aeneas's
    `step*` uses.
 2. It unfolds the extracted definitions in the goal, then `step*` steps through the program with
    the `@[step]` specs and the hypotheses in spec form.
@@ -243,7 +243,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.8.0"
+version = "0.9.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

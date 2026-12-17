@@ -10,7 +10,7 @@ Checked, and not trusted: a proof that uses these tactics is checked by Lean lik
 
 `lawful_auto` tries to close a goal about extracted code without help:
 
-1. `lawful_wp` states a goal `∃ v, f = ok v ∧ P v` or `f = ok v` as a spec `f ⦃ P ⦄`, which
+1. `lawful_wp` states a goal `∃ v, f = ok v`, `∃ v, f = ok v ∧ P v` or `f = ok v` as a spec, which
    `step*` can use.
 2. `lawful_unfold` unfolds the extracted definitions (of a module `<Lib>.Gen.Funs`) that occur in
    the goal.
@@ -72,9 +72,12 @@ elab "lawful_unfold_models" : tactic => do
   let ms := models (← getEnv)
   unfoldWhere "lawful_unfold_models" fun env c => isExtracted env c || ms.contains c
 
-/-- States a goal `∃ v, f = ok v ∧ P v` or `f = ok v` as a spec of `f`. -/
+/-- States a goal `∃ v, f = ok v`, `∃ v, f = ok v ∧ P v` or `f = ok v` as a spec of `f`. -/
 macro "lawful_wp" : tactic =>
-  `(tactic| first | (apply LawfulCheck.exists_of_spec) | (apply LawfulCheck.ok_of_spec))
+  `(tactic| first
+    | (apply (LawfulCheck.exists_ok_iff_spec _).mpr)
+    | (apply LawfulCheck.exists_of_spec)
+    | (apply LawfulCheck.ok_of_spec))
 
 /-- Closes a goal with one of `scalar_tac`, `simp_all`, `agrind`, `grind` and `aesop`. -/
 macro "lawful_finish" : tactic => `(tactic| first

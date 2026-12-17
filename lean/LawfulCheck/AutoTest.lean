@@ -21,6 +21,15 @@ example (s : Slice U8) (h : 1 ≤ s.length) :
     core.slice.index.SliceIndexRangeFromUsizeSlice.index { start := 1#usize } s = ok (s.drop 1#usize) := by
   lawful_auto
 
+/-- `get_unchecked` steps with a spec of the Aeneas library that is a theorem, not an axiom. -/
+public theorem get_unchecked_returns (s : Slice U8) (h : 0 < s.length) :
+    ∃ v, core.slice.Slice.get_unchecked (core.slice.index.SliceIndexUsizeSlice U8) s 0#usize = ok v := by
+  lawful_auto
+
+/-- info: 'AutoTest.get_unchecked_returns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms get_unchecked_returns
+
 /-- A trait implementation whose method the law assumes to return. -/
 structure Ext where
   f : Nat → Result Nat
