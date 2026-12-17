@@ -18,3 +18,9 @@ impl LawfulToggle for Switch {
         self.on == other.on
     }
 }
+
+/// Contract of [`Switch::toggle`]: it turns the switch the other way.
+pub fn contract_toggle(s: Switch) -> bool {
+    let t = s.toggle();
+    t.on != s.on
+}

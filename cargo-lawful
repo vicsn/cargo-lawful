@@ -22,7 +22,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "proofs"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
@@ -367,6 +367,31 @@ def discover(out, package):
     return sorted(found, key=lambda i: (i["trait"], i["implementation"]))
 
 
+def contract_paths(out, package):
+    """The paths of the contracts of a package: its functions whose name starts with contract_,
+    in its modules."""
+    doc = json.loads((out / "cargo/doc" / f"{package['crate']}.json").read_bytes())
+    found = []
+
+    def walk(module_id, path):
+        module = doc["index"].get(str(module_id))
+        if not module:
+            return
+        for child_id in module["inner"]["module"]["items"]:
+            child = doc["index"].get(str(child_id))
+            if not child or child["crate_id"]:
+                continue
+            inner = child.get("inner") or {}
+            if "module" in inner:
+                walk(child_id, path + [child["name"]])
+            elif "function" in inner and child["name"].startswith("contract_") \
+                    and inner["function"]["sig"].get("output") == {"primitive": "bool"}:
+                found.append("::".join(path + [child["name"]]))
+
+    walk(doc["root"], [package["crate"]])
+    return sorted(found)
+
+
 def version_tuple(text):
     parts = re.match(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", text.strip())
     if not parts:
@@ -493,6 +518,7 @@ def charon_options(cfg, package, entry, models, derived):
     """The options of Charon on a package, after --dest-file: start from its lawful
     implementations, with the options of lawful.toml and the derived ones."""
     starts = sorted({f"--start-from={{impl {i['trait']} for _}}" for i in entry["impls"]})
+    starts += [f"--start-from={c}" for c in entry.get("contracts", [])]
     return [*starts, *law_includes(entry), *implied_opaque(cfg), *models, *cfg["charon"],
             *derived, "--", "--locked", "--lib", "-p", package["name"], *features(cfg, package)]
 
@@ -590,9 +616,10 @@ def project(root, out, cfg, entries):
                           for p in modules.rglob("*.lean")})
         (lean / f"{lib}.lean").write_text(
             "-- Written by cargo lawful.\nimport LawfulCheck.Check\n"
-            "import LawfulCheck.Roster\n"
+            "import LawfulCheck.Contract\nimport LawfulCheck.Roster\n"
             + "".join(f"import {m}\n" for m in imports)
-            + f"\n#lawful_roster {entry['crate']}\n#check_lawful {entry['crate']}\n")
+            + f"\n#lawful_roster {entry['crate']}\n#check_lawful {entry['crate']}\n"
+            + (f"#check_contracts {entry['crate']}\n" if entry.get("contracts") else ""))
     lakefile = ['name = "lawful"', f"defaultTargets = {json.dumps(libs)}",
                 f"packagesDir = {json.dumps(str(packages_dir()))}", ""]
     for name, path in requires:
@@ -624,10 +651,104 @@ def roster(lean, entry, verb="Scaffolding"):
     return json.loads(ROSTER.search(output).group(1))
 
 
+CONTRACTS = re.compile(r"lawful contracts: (\[.*\])")
+
+
+def contracts_of(lean, entry):
+    """The contracts of the extraction: their Lean names, and whether contract_spec% states a step
+    spec of each."""
+    progress = Progress("Scaffolding")
+    run(lean, "lake", "build", "LawfulCheck.Contract", f"{entry['lib']}.Gen.Funs", progress=progress)
+    progress.clear()
+    script = lean / f"Contracts{entry['lib']}.lean"
+    script.write_text(f"import LawfulCheck.Contract\nimport {entry['lib']}.Gen.Funs\n"
+                      f"#lawful_contracts {entry['crate']}\n")
+    try:
+        output = run(lean, "lake", "env", "lean", script.name, capture=True)
+    finally:
+        script.unlink()
+    return json.loads(CONTRACTS.search(output).group(1))
+
+
+def contracts_module(entry, contracts, body, spec):
+    """The text of Contracts.lean with the theorem holds of each contract, whose proof is
+    body(contract), followed by its step spec when spec(contract), and the line of each holds."""
+    lines = ["import LawfulCheck.Auto", "import LawfulCheck.Contract", f"import {entry['lib']}.Gen.Funs",
+             "", "-- Written by cargo lawful: prove each contract, replacing skip. A proved contract",
+             "-- is a step spec of the function it calls first, for the contracts after it and the laws.", ""]
+    at = {}
+    for c in contracts:
+        at[len(lines) + 1] = c
+        lines += [f"theorem {c}.holds : claim% {c} := by", f"  {body(c)}", ""]
+        if spec(c):
+            lines += [f"@[step] theorem {c}.spec : contract_spec% {c} := by",
+                      f"  contract_spec_of {c}.holds", ""]
+    return "\n".join(lines), at
+
+
+def trial_build(root, out, cfg, entry, name, text, keep=()):
+    """Builds the module name with text beside the files keep of the proofs, and returns the Lean
+    output."""
+    proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
+    trial = out / "scaffold"
+    shutil.rmtree(trial, ignore_errors=True)
+    trial.mkdir()
+    for k in keep:
+        if (proofs / k).exists():
+            shutil.copyfile(proofs / k, trial / k)
+    (trial / f"{name}.lean").write_text(text)
+    lean = project(root, out, cfg, [dict(entry, proofs=str(trial))])
+    progress = Progress("Trying lawful_auto")
+    _, output = stream(lean, ["lake", "build", f"{entry['lib']}.{name}"], dict(os.environ), progress)
+    progress.clear()
+    shutil.rmtree(trial)
+    return output
+
+
+def closed(output, name, at):
+    """The goals of the module name, whose theorems start at the lines at, that a build closed:
+    none if the build failed outside of them."""
+    open_lines = {int(n) for n in re.findall(rf"{name}\.lean:(\d+):\d+: declaration uses .sorry", output)}
+    errors = [int(n) for n in re.findall(rf"{name}\.lean:(\d+):\d+: error", output)]
+    open_lines |= {n - d for n in errors for d in (0, 1)}
+    if name not in output or not all(n in at or n - 1 in at for n in errors):
+        return set()
+    return {at[n] for n in at if n not in open_lines}
+
+
+def scaffold_contracts(root, out, cfg, entry):
+    """Contracts.lean, with the theorem of every contract. lawful_auto is tried on each, again and
+    again while it closes more: a closed contract is a step spec for the others."""
+    proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
+    (out / "empty").mkdir(exist_ok=True)
+    found = contracts_of(project(root, out, cfg, [dict(entry, proofs=str(out / "empty"))]), entry)
+    contracts = [c["contract"] for c in found]
+    has_spec = {c["contract"] for c in found if c["spec"]}
+    proved = []
+    while True:
+        rest = [c for c in contracts if c not in proved]
+        text, at = contracts_module(entry, proved + rest,
+                                    lambda c: "lawful_auto" if c in proved else "first | lawful_auto | sorry",
+                                    lambda c: c in proved and c in has_spec)
+        new = [c for c in rest if c in closed(trial_build(root, out, cfg, entry, "Contracts", text),
+                                              "Contracts", at)]
+        if not new:
+            break
+        proved += new
+    text, _ = contracts_module(entry, proved + [c for c in contracts if c not in proved],
+                               lambda c: "lawful_auto" if c in proved else "skip",
+                               lambda c: c in has_spec)
+    proofs.mkdir(parents=True, exist_ok=True)
+    (proofs / "Contracts.lean").write_text(text)
+    status("Scaffolded", f"{len(contracts) - len(proved)} open contracts in {proofs / 'Contracts.lean'}, "
+           f"{len(proved)} closed by lawful_auto")
+
+
 def holds_module(entry, goals, body):
     """The text of Holds.lean with one theorem per law, whose proof is body(goal), and the line of
     each theorem."""
     lines = ["import LawfulCheck.Auto", "import LawfulCheck.Check", f"import {entry['lib']}.Gen.Funs",
+             *([f"import {entry['lib']}.Contracts"] if entry.get("contracts") else []),
              "", "-- Written by cargo lawful: prove each law, replacing skip.", ""]
     at = {}
     for inst in dict.fromkeys(i for i, _ in goals):
@@ -648,25 +769,13 @@ def scaffold(root, out, cfg, entry):
     (out / "empty").mkdir(exist_ok=True)
     lean = project(root, out, cfg, [dict(entry, proofs=str(out / "empty"))])
     goals = [(found["instance"], law) for found in roster(lean, entry) for law in found["laws"]]
-    trial = out / "scaffold"
-    shutil.rmtree(trial, ignore_errors=True)
-    trial.mkdir()
     text, at = holds_module(entry, goals, lambda _: "first | lawful_auto | sorry")
-    (trial / "Holds.lean").write_text(text)
-    lean = project(root, out, cfg, [dict(entry, proofs=str(trial))])
-    progress = Progress("Trying lawful_auto")
-    _, output = stream(lean, ["lake", "build", f"{entry['lib']}.Holds"], dict(os.environ), progress)
-    progress.clear()
-    shutil.rmtree(trial)
     # A goal is open when its theorem uses sorry or has an error (on its line or its proof's). An
-    # error elsewhere, or no output from Lean, leaves every goal open.
-    open_lines = {int(n) for n in re.findall(r"Holds\.lean:(\d+):\d+: declaration uses .sorry", output)}
-    errors = [int(n) for n in re.findall(r"Holds\.lean:(\d+):\d+: error", output)]
-    open_lines |= {n - d for n in errors for d in (0, 1)}
-    built = "Holds" in output and all(n in at or n - 1 in at for n in errors)
-    proved = {at[n] for n in at if n not in open_lines} if built else set()
+    # error elsewhere leaves every goal open. The proved contracts are step specs.
+    proved = closed(trial_build(root, out, cfg, entry, "Holds", text, keep=["Contracts.lean"]),
+                    "Holds", at)
     text, _ = holds_module(entry, goals, lambda goal: "lawful_auto" if goal in proved else "skip")
-    proofs.mkdir(parents=True)
+    proofs.mkdir(parents=True, exist_ok=True)
     (proofs / "Holds.lean").write_text(text)
     status("Scaffolded", f"{len(goals) - len(proved)} open goals in {proofs / 'Holds.lean'}, "
            f"{len(proved)} closed by lawful_auto")
@@ -1420,7 +1529,7 @@ def pipeline(action, root, out, cfg, selected, metadata):
                 package=package["name"], crate=package["crate"],
                 manifest=package["manifest_path"],
                 lib=Path(given).name if given else camel(package["crate"]),
-                proofs=proofs, impls=impls)
+                proofs=proofs, impls=impls, contracts=contract_paths(out, package))
         if not entries:
             raise ValueError("found no implementation of a Lawful trait")
         manifest = dict(inputs=inputs, packages=entries)
@@ -1482,7 +1591,10 @@ def pipeline(action, root, out, cfg, selected, metadata):
             receipt["generated"][entry["package"]] = derive_and_extract(
                 root, out, cfg, by_name[entry["package"]], entry)
             save(receipt_path, receipt)
-            if not proofs_of(entry).exists():
+            fresh = not proofs_of(entry).exists()
+            if entry.get("contracts") and not (proofs_of(entry) / "Contracts.lean").exists():
+                scaffold_contracts(root, out, cfg, entry)
+            if fresh:
                 scaffold(root, out, cfg, entry)
             committed = proofs_of(entry) / "Gen"
             if committed.exists():

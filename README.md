@@ -25,7 +25,7 @@ cargo lawful check -p crate   # only the given packages (repeatable)
   opaque functions of dependencies in `opaque-<package>.txt`.
 * `track-claims` runs rustdoc (private items, JSON) on each selected package and records every
   local, non-blanket implementation of a `Lawful*` trait in `manifest.json`: trait, implementing
-  type, span and overridden methods. Packages without one are skipped.
+  type, span and overridden methods, and its contracts (see [Contracts](#contracts)). Packages without one are skipped.
 * `extract` translates the models of `[models]` with Charon, checks that each models the version
   of its crate that `Cargo.lock` holds, and runs Charon on each such package, starting from
   `{impl <trait> for _}` for each of its lawful traits, including the module of each lawful
@@ -65,7 +65,7 @@ human reviews, and what cannot be derived, such as the bodies the proofs read (`
 
 ```toml
 # The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.9.0"
+version = "0.10.0"
 # Options of Charon that cargo lawful does not derive: the bodies of functions of dependencies
 # that the proofs read (full crate names, no crate::).
 charon = [
@@ -181,6 +181,39 @@ On the block encoding of Tempo, without hints, it closed 22 of the 75 lemmas of 
 proof and 77 of its 101 `have` steps; aesop alone closed 11 lemmas, and Duper and lean-auto
 none that it did not. Use it on each lemma and `have` before writing a proof by hand.
 
+### Contracts
+
+A contract states in Rust what a function the laws call returns, so that the proofs of the laws
+can rest on it. It is a function of a workspace package whose name starts with `contract_` and
+that returns `bool`: `true` on every input exactly when its property holds. Its body calls the
+function first, after an optional precondition (`if !p { return true; }`):
+
+```rust
+/// Once a rule requires the canonical encoding, it requires it of every later block.
+fn contract_canonical_stays_required(rule: EncodingRule, timestamp: u64, later: u64) -> bool {
+    if later < timestamp {
+        return true;
+    }
+    let required = rule.is_canonical_required(timestamp);
+    !required || rule.is_canonical_required(later)
+}
+```
+
+A contract is a proof obligation, not an assumption, so it needs no review: a wrong one fails.
+`extract` starts Charon from each contract too, and `#check_contracts <crate>` (in
+`LawfulCheck.Contract`, checked) fails unless every contract has a theorem `<contract>.holds` of
+the statement of a claim (`claim% <contract>`) with Lean's standard axioms. When the proofs have
+no `Contracts.lean`, `extract` writes one with the theorem of every contract, tried with
+`lawful_auto` again and again while it closes more. After each contract it writes
+`@[step] theorem <contract>.spec : contract_spec% <contract>`: the contract as a step spec of the
+function it calls first, `f xs ⦃ r => k r = ok true ⦄` (with the precondition as a hypothesis),
+which `step*` uses in the proofs of the other contracts and of the laws. On Tempo's block
+encoding, `lawful_auto` proves the three contracts, one of which calls functions that only the
+assumptions describe.
+
+A contract has no loop, and `contract_spec%` is only about the first call. A loop invariant or
+a termination measure in Rust is future work.
+
 ### Writing the proofs with an AI
 
 The proofs need no review: `#check_lawful` accepts only a theorem of exactly each law that uses
@@ -243,7 +276,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.9.0"
+version = "0.10.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
@@ -275,9 +308,11 @@ documented crate. Lake fetches the pinned Aeneas library and Mathlib once into
 ## Tests
 
 `tests/aeneas` is a workspace with a parent library, which states the law of `LawfulToggle`, and
-a child library, which implements it for `Switch`, with the Lean proof in `proofs/`. The tests
+a child library, which implements it for `Switch` and states a contract of `toggle`, with the
+Lean proofs in `proofs/`. The tests
 run `cargo lawful` on copies of it: the law is proved, only the child is discovered, a child that
-breaks the law fails, and without the proof `lawful_auto` proves the law. `tests/anneal` is the same law with the parent and the child as two
+breaks the law fails, a false contract fails, and without the proofs `lawful_auto` proves the
+contract and the law. `tests/anneal` is the same law with the parent and the child as two
 modules of one crate, for the Anneal backend; its tests are skipped without `cargo-anneal`.
 
 ```sh
@@ -343,6 +378,10 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
 * Fewer assumptions: drop from `-abstract-externals` the functions that only calls no input
   reaches make, and assume of each function that it returns on the inputs the laws give it
   rather than on every input (a change to `#check_lawful`).
+* Loop invariants and termination measures in Rust: a loop is extracted as a recursive function
+  of its own, which a Rust function cannot name, so a contract cannot state its invariant yet.
+  A marker such as `lawful::invariant!(...)` in the loop body, which `extract` turns into the
+  induction of the loop's proof, would.
 
 ## Trusted base
 

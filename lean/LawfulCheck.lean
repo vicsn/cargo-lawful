@@ -2,6 +2,8 @@ import LawfulCheck.Auto
 import LawfulCheck.AutoTest
 import LawfulCheck.Check
 import LawfulCheck.CheckTest
+import LawfulCheck.Contract
+import LawfulCheck.ContractTest
 import LawfulCheck.Prelude
 import LawfulCheck.Result
 import LawfulCheck.Roster
@@ -14,6 +16,8 @@ import LawfulCheck.Slice
 - `AutoTest`: tests of `lawful_auto`.
 - `Check`: `#check_lawful` and `lawful%`, `#check_claims` and `claim%`. Trusted.
 - `CheckTest`: tests of `#check_claims`.
+- `Contract`: contracts, `#check_contracts` and `contract_spec%`. Checked.
+- `ContractTest`: tests of contracts.
 - `Prelude`: names the result monad of the pinned Aeneas build. Trusted; every extraction
   includes it.
 - `Result`: lemmas about programs that return. Checked.

@@ -72,10 +72,21 @@ class AeneasBackend(unittest.TestCase):
             subprocess.run(["git", "add", "-A"], cwd=root, check=True)
             result = lawful(root, "check")
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("0 open contracts", result.stderr)
             self.assertIn("0 open goals", result.stderr)
             self.assertIn("Proved LawfulToggle for child::Switch", result.stderr)
-            holds = root / "target/lawful/proofs/child/Holds.lean"
-            self.assertIn("lawful_auto", holds.read_text())
+            proofs = root / "target/lawful/proofs/child"
+            self.assertIn("lawful_auto", (proofs / "Holds.lean").read_text())
+            self.assertIn("@[step] theorem child.contract_toggle.spec", (proofs / "Contracts.lean").read_text())
+
+    def test_rejects_a_false_contract(self):
+        with workspace_of(FIXTURE) as root:
+            source = root / "child/src/lib.rs"
+            source.write_text(source.read_text().replace("t.on != s.on", "t.on == s.on"))
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            result = lawful(root, "check")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("Contracts.lean", result.stderr)
 
 
 if __name__ == "__main__":
