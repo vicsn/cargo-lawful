@@ -20,12 +20,15 @@ cargo lawful check -p crate   # only the given packages (repeatable)
 
 ## Commands
 
+* `init` writes `lawful.toml` when there is none (see [Writing lawful.toml](#writing-lawfultoml))
+  and adds the Charon options that the extraction needs, until it goes through.
 * `track-claims` runs rustdoc (private items, JSON) on each selected package and records every
   local, non-blanket implementation of a `Lawful*` trait in `manifest.json`: trait, implementing
   type, span and overridden methods. Packages without one are skipped.
 * `extract` translates the models of `[models]` with Charon, checks that each models the version
   of its crate that `Cargo.lock` holds, and runs Charon on each such package, starting from
-  `{impl <trait> for _}` for each of its lawful traits and replacing the modeled crates with
+  `{impl <trait> for _}` for each of its lawful traits, including the module of each lawful
+  trait of another crate (whose provided methods are the laws), and replacing the modeled crates with
   their models (`--models`), then Aeneas, and writes the Lean definitions to `gen/<package>/`. Items
   that Aeneas neither extracts nor models become `opaque` constants. For a package without proofs
   yet it writes `Holds.lean` with an open goal for each law, from `#lawful_roster`.
@@ -53,7 +56,7 @@ them matches the fresh extraction.
 
 ```toml
 # The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.3.0"
+version = "0.4.0"
 # The vicsn/aeneas build whose Charon and Aeneas extract the crates.
 release = "build-20db1d0"
 # Options of Charon, with full crate names (no crate::).
@@ -83,6 +86,38 @@ crates = ["bytes"]
 my-crate = "lean/proofs/MyCrate"
 ```
 
+### Writing lawful.toml
+
+`cargo lawful init` writes a `lawful.toml` with the features named `formal` or `lawful` of the
+workspace's packages and the models of [aeneas-models](https://github.com/vicsn/aeneas-models)
+that cover the versions the workspace locks. Then it extracts and adds, round after round, the
+Charon option that repairs each failure of Charon, Aeneas or Lean in the extraction, until the
+extraction builds and a `Holds.lean` with an open goal per law is written:
+
+| Failure | Option |
+| --- | --- |
+| Anything in a dependency, the first time | `--opaque=<crate>::*`: the laws use most dependencies only through signatures |
+| A trait declaration Lean rejects, or a trait whose clauses Charon cannot find | `--hide-traits=<trait>` |
+| Code that reads the fields of an opaque type | `--include=<type>` |
+| An instance defined by a provided method that is opaque (`impl_def: could not resolve recursive fields`) | `--include=<trait>::<method>` |
+| An implementation in the crate under proof, of a trait that is not lawful | `--hide-traits=<trait>` |
+| A closure or an implementation of a standard library trait in the crate under proof, or a use of a standard library item Aeneas does not translate | `--opaque=<item>` |
+| Anything else in a dependency | `--opaque=<item>` |
+
+It blames the item where a failure arises, not the items that fail because they use it, never
+leaves opaque a function of the crate under proof or an item where extraction starts, and stops
+with the failures it cannot repair. Each option is sound: an opaque item becomes an `opaque`
+constant, about which proofs assume nothing, and a hidden trait only drops clauses.
+
+The other options are choices about the proofs, which `init` leaves to whoever writes them:
+
+* `--include` of functions of dependencies whose bodies a proof needs;
+* `-abstract-externals` (Aeneas) of opaque functions that the laws may assume deterministic and
+  returning on every input, which weakens the laws and needs review. `init` lists the opaque
+  functions in `<output>/opaque-<package>.txt`;
+* `--start-from` of implementations of lawful traits in dependencies, which rustdoc of the
+  workspace does not show.
+
 A model of a crate is a crate with the same name, module paths and signatures in safe Rust: Charon
 translates it with `--translate-all-methods` and replaces the items of the real crate with its
 items, so that Aeneas extracts the model like any other code. The Charon of `release` must have
@@ -99,7 +134,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.3.0"
+version = "0.4.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
