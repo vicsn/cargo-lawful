@@ -22,7 +22,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "proofs"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
@@ -624,24 +624,52 @@ def roster(lean, entry, verb="Scaffolding"):
     return json.loads(ROSTER.search(output).group(1))
 
 
+def holds_module(entry, goals, body):
+    """The text of Holds.lean with one theorem per law, whose proof is body(goal), and the line of
+    each theorem."""
+    lines = ["import LawfulCheck.Auto", "import LawfulCheck.Check", f"import {entry['lib']}.Gen.Funs",
+             "", "-- Written by cargo lawful: prove each law, replacing skip.", ""]
+    at = {}
+    for inst in dict.fromkeys(i for i, _ in goals):
+        lines += [f"namespace {inst}", ""]
+        for goal in goals:
+            if goal[0] == inst:
+                at[len(lines) + 1] = goal
+                lines += [f"theorem {goal[1]}.holds : lawful% {inst} {goal[1]} := by",
+                          f"  {body(goal)}", ""]
+        lines += [f"end {inst}", ""]
+    return "\n".join(lines), at
+
+
 def scaffold(root, out, cfg, entry):
-    """Open goals for every law of every implementation, for a package without proofs yet."""
+    """Goals for every law of every implementation, for a package without proofs yet. Each is
+    first tried with lawful_auto: the goals it closes are proved, the others are left open."""
     proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
     (out / "empty").mkdir(exist_ok=True)
     lean = project(root, out, cfg, [dict(entry, proofs=str(out / "empty"))])
-    lines = ["import LawfulCheck.Check", f"import {entry['lib']}.Gen.Funs", "",
-             "-- Written by cargo lawful: prove each law, replacing skip.", ""]
-    for found in roster(lean, entry):
-        inst = found["instance"]
-        if not found["laws"]:
-            continue
-        lines += [f"namespace {inst}", ""]
-        for law in found["laws"]:
-            lines += [f"theorem {law}.holds : lawful% {inst} {law} := by", "  skip", ""]
-        lines += [f"end {inst}", ""]
+    goals = [(found["instance"], law) for found in roster(lean, entry) for law in found["laws"]]
+    trial = out / "scaffold"
+    shutil.rmtree(trial, ignore_errors=True)
+    trial.mkdir()
+    text, at = holds_module(entry, goals, lambda _: "first | lawful_auto | sorry")
+    (trial / "Holds.lean").write_text(text)
+    lean = project(root, out, cfg, [dict(entry, proofs=str(trial))])
+    progress = Progress("Trying lawful_auto")
+    _, output = stream(lean, ["lake", "build", f"{entry['lib']}.Holds"], dict(os.environ), progress)
+    progress.clear()
+    shutil.rmtree(trial)
+    # A goal is open when its theorem uses sorry or has an error (on its line or its proof's). An
+    # error elsewhere, or no output from Lean, leaves every goal open.
+    open_lines = {int(n) for n in re.findall(r"Holds\.lean:(\d+):\d+: declaration uses .sorry", output)}
+    errors = [int(n) for n in re.findall(r"Holds\.lean:(\d+):\d+: error", output)]
+    open_lines |= {n - d for n in errors for d in (0, 1)}
+    built = "Holds" in output and all(n in at or n - 1 in at for n in errors)
+    proved = {at[n] for n in at if n not in open_lines} if built else set()
+    text, _ = holds_module(entry, goals, lambda goal: "lawful_auto" if goal in proved else "skip")
     proofs.mkdir(parents=True)
-    (proofs / "Holds.lean").write_text("\n".join(lines))
-    status("Scaffolded", f"open goals in {proofs / 'Holds.lean'}")
+    (proofs / "Holds.lean").write_text(text)
+    status("Scaffolded", f"{len(goals) - len(proved)} open goals in {proofs / 'Holds.lean'}, "
+           f"{len(proved)} closed by lawful_auto")
 
 
 def prove(root, out, cfg, entries):

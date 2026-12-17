@@ -32,7 +32,9 @@ cargo lawful check -p crate   # only the given packages (repeatable)
   trait of another crate (whose provided methods are the laws), and replacing the modeled crates with
   their models (`--models`), then Aeneas, and writes the Lean definitions to `gen/<package>/`. Items
   that Aeneas neither extracts nor models become `opaque` constants. For a package without proofs
-  yet it writes `Holds.lean` with an open goal for each law, from `#lawful_roster`. It builds
+  yet it writes `Holds.lean` with a goal for each law, from `#lawful_roster`, first tried with
+  `lawful_auto` (see [Automation](#automation)): the goals it closes are proved, the others are
+  left open. It builds
   the extraction with Lean, and repairs each failure of Charon, Aeneas or Lean with a derived
   option (see [What cargo lawful derives](#what-cargo-lawful-derives)).
 * `prove` assembles one Lake project from the bundled checker, the Lean models, and each package's
@@ -63,7 +65,7 @@ human reviews, and what cannot be derived, such as the bodies the proofs read (`
 
 ```toml
 # The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.6.0"
+version = "0.7.0"
 # Options of Charon that cargo lawful does not derive: the bodies of functions of dependencies
 # that the proofs read (full crate names, no crate::).
 charon = [
@@ -157,6 +159,24 @@ them with their types), and check that it and what it calls read no hidden state
 `Cell`, randomness, time, I/O) and cannot panic on any input, including overflow, indexing and
 `unwrap`. Or remove the assumption: `--include` the function and prove that it returns.
 
+### Automation
+
+`LawfulCheck.Auto` (checked, not trusted) has the tactic `lawful_auto`, which tries to close a
+goal about the extraction without help:
+
+1. A goal `∃ v, f = ok v ∧ P v` or `f = ok v` becomes the spec `f ⦃ P ⦄`, which Aeneas's
+   `step*` uses.
+2. It unfolds the extracted definitions in the goal, then `step*` steps through the program with
+   the `@[step]` specs and the hypotheses in spec form.
+3. Where `step*` stops, it unfolds the models of Rust functions of the Aeneas library and runs
+   `step*` again (twice).
+4. It closes each goal left with `scalar_tac`, `simp_all`, `agrind`, `grind` or `aesop`, or fails.
+
+`extract` tries it on every law of a package without proofs, and the goals it closes are proved.
+On the block encoding of Tempo, without hints, it closed 22 of the 75 lemmas of a hand-written
+proof and 77 of its 101 `have` steps; aesop alone closed 11 lemmas, and Duper and lean-auto
+none that it did not. Use it on each lemma and `have` before writing a proof by hand.
+
 ### Writing the proofs with an AI
 
 The proofs need no review: `#check_lawful` accepts only a theorem of exactly each law that uses
@@ -176,14 +196,16 @@ functions named in -abstract-externals that returns. Read the laws and the code 
 Rust, the README of cargo lawful, and the generated Lean in target/lawful/gen/<package>.
 
 Setup: run cargo lawful check -p <package>. It extracts the crate and, without proofs, writes
-target/lawful/proofs/<package>/Holds.lean with one open goal (skip) per law. Write the proofs in
+target/lawful/proofs/<package>/Holds.lean with one goal per law: lawful_auto where it closes
+the law, an open goal (skip) elsewhere. Write the proofs in
 that directory, in as many files as you like; the Lean library is <Lib> and the extraction is
 <Lib>.Gen.Funs and <Lib>.Gen.Types.
 
 Iterate: cargo lawful prove -p <package> builds the proofs against the extraction without
 extracting again. For faster turns, build single files in target/lawful/lean (lake build
 <Lib>.File, or lake env lean <Lib>/File.lean) and copy them back to the proofs directory, which
-prove copies over target/lawful/lean. Aeneas's step* and scalar_tac, simp only with narrow
+prove copies over target/lawful/lean. Try lawful_auto on each lemma and have first. Aeneas's
+step* and scalar_tac, simp only with narrow
 lemma lists, and the .eq_1 unfolding of loop definitions help; name huge instance terms with
 abbrevs. Delegate hard independent lemmas with their statements fixed.
 
@@ -217,7 +239,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.6.0"
+version = "0.7.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
@@ -250,8 +272,8 @@ documented crate. Lake fetches the pinned Aeneas library and Mathlib once into
 
 `tests/aeneas` is a workspace with a parent library, which states the law of `LawfulToggle`, and
 a child library, which implements it for `Switch`, with the Lean proof in `proofs/`. The tests
-run `cargo lawful` on copies of it: the law is proved, only the child is discovered, and a child
-that breaks the law fails. `tests/anneal` is the same law with the parent and the child as two
+run `cargo lawful` on copies of it: the law is proved, only the child is discovered, a child that
+breaks the law fails, and without the proof `lawful_auto` proves the law. `tests/anneal` is the same law with the parent and the child as two
 modules of one crate, for the Anneal backend; its tests are skipped without `cargo-anneal`.
 
 ```sh

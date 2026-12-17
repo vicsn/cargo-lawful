@@ -1,3 +1,5 @@
+import LawfulCheck.Auto
+import LawfulCheck.AutoTest
 import LawfulCheck.Check
 import LawfulCheck.CheckTest
 import LawfulCheck.Prelude
@@ -7,6 +9,9 @@ import LawfulCheck.Slice
 
 /-! # The checker that `cargo lawful` builds every proof with
 
+- `Auto`: `lawful_auto`, which tries to close a goal about extracted code without help.
+  Checked.
+- `AutoTest`: tests of `lawful_auto`.
 - `Check`: `#check_lawful` and `lawful%`, `#check_claims` and `claim%`. Trusted.
 - `CheckTest`: tests of `#check_claims`.
 - `Prelude`: names the result monad of the pinned Aeneas build. Trusted; every extraction

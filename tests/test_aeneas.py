@@ -64,6 +64,19 @@ class AeneasBackend(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("Failed LawfulToggle for child::Switch", result.stderr)
 
+    def test_lawful_auto_proves_the_law_without_proofs(self):
+        with workspace_of(FIXTURE) as root:
+            shutil.rmtree(root / "proofs")
+            config = root / "lawful.toml"
+            config.write_text(config.read_text().split("[proofs]")[0])
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            result = lawful(root, "check")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("0 open goals", result.stderr)
+            self.assertIn("Proved LawfulToggle for child::Switch", result.stderr)
+            holds = root / "target/lawful/proofs/child/Holds.lean"
+            self.assertIn("lawful_auto", holds.read_text())
+
 
 if __name__ == "__main__":
     unittest.main()
