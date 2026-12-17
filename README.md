@@ -18,38 +18,65 @@ cargo lawful check            # the whole workspace
 cargo lawful check -p crate   # only the given packages (repeatable)
 ```
 
+## What is trusted
+
 ![The flow of cargo lawful for a dependency that states laws and a client that implements them, colored by who audits each input](docs/audit.svg)
 
-Only the colored inputs are trusted. The toolchain, the checker's statements and the models are
-audited once and pinned. A library's laws, and the assumptions its own implementations make, are
-audited by its maintainers; its clients reuse them. A client audits its implementations and
-their assumptions. Everything green is generated or proved and needs no review: a wrong one fails
-the check.
+Only the colored inputs are trusted:
+
+* **Once, for everyone:** the compiler, Charon, Aeneas, Lean, the statements of the checker
+  (`lean/LawfulCheck/Check.lean` and `Prelude.lean`), and the models: Aeneas's library for the
+  standard library, and [models of dependencies](#models-of-dependencies). Each is pinned, so a
+  new pin or a new model needs a new audit.
+* **By the library:** its laws, and the assumptions of its own implementations. Its clients reuse
+  them.
+* **By the client:** its implementations (what they override is part of the laws' statement) and
+  their assumptions.
+
+An *assumption* is an entry of `-abstract-externals` in `lawful.toml`: an opaque function
+assumed to return on every input, with no panic, overflow or divergence. Aeneas already models
+every function as a function of its arguments. See [Assumptions](#assumptions) for how `init`
+derives them and how to audit one.
+
+Everything else needs no review. An item that is neither extracted nor modeled becomes an
+`opaque` constant, of which Lean knows only the type: proofs can assume nothing about it, so a
+law that needs it fails rather than holds by accident. An *include* (`--include`) makes Charon
+extract the item's body instead, which adds code to prove, not an assumption; it only relies more
+on Charon and Aeneas, which are trusted already. The derived options, the extraction, the
+[contracts](#contracts) and the proofs are checked by Lean ([What Lean checks](#what-lean-checks)),
+so a wrong one fails. An AI can therefore write the proofs and choose the includes.
+
+## What Lean checks
+
+`prove` builds the proofs with the bundled checker. For each package, `#check_lawful <crate>`
+fails unless every implementation leaves each law at the trait's body and has a theorem
+`<impl>.<law>.holds` whose statement is exactly `lawful% <impl> <law>`, using only Lean's
+standard axioms:
+
+> For all parameters of the implementation and all arguments of the law, if each function of
+> every trait implementation among them returns (`∀ x, f x ⦃ _ => True ⦄`), the law returns
+> `ok true`.
+
+The hypotheses take the abstracted functions of the assumptions too, which Aeneas passes as the
+fields of a structure `Externals`. They are stated as specs, so Aeneas's `step*` steps over the
+calls. `#check_contracts <crate>` checks a theorem `<contract>.holds` of `claim% <contract>` for
+every contract the same way. A `sorry` or an error fails the command. `Check.lean` states all
+this precisely.
 
 ## Commands
 
-* `init` writes a `lawful.toml` when there is none and derives its `-abstract-externals` (see
-  [Assumptions](#assumptions)), replacing those it had, then extracts with them. It lists the
-  opaque functions of dependencies in `opaque-<package>.txt`.
-* `track-claims` runs rustdoc (private items, JSON) on each selected package and records every
-  local, non-blanket implementation of a `Lawful*` trait in `manifest.json`: trait, implementing
-  type, span and overridden methods, and its contracts (see [Contracts](#contracts)). Packages without one are skipped.
-* `extract` translates the models of `[models]` with Charon, checks that each models the version
-  of its crate that `Cargo.lock` holds, and runs Charon on each such package, starting from
-  `{impl <trait> for _}` for each of its lawful traits, including the module of each lawful
-  trait of another crate (whose provided methods are the laws), and replacing the modeled crates with
-  their models (`--models`), then Aeneas, and writes the Lean definitions to `gen/<package>/`. Items
-  that Aeneas neither extracts nor models become `opaque` constants. For a package without proofs
-  yet it writes `Holds.lean` with a goal for each law, from `#lawful_roster`, first tried with
-  `lawful_auto` (see [Automation](#automation)): the goals it closes are proved, the others are
-  left open. It builds
-  the extraction with Lean, and repairs each failure of Charon, Aeneas or Lean with a derived
-  option (see [What cargo lawful derives](#what-cargo-lawful-derives)).
-* `prove` assembles one Lake project from the bundled checker, the Lean models, and each package's
-  proofs with its fresh extraction in `Gen/`, and builds it. The root module of each package runs
-  `#check_lawful <crate>`, which fails unless every implementation leaves each law at the trait's
-  body and has a theorem `<impl>.<law>.holds` of exactly its statement, using only Lean's
-  standard axioms. A `sorry` or an error fails the command.
+* `init` writes a `lawful.toml` when there is none, derives its assumptions, replacing those it
+  had ([Assumptions](#assumptions)), and extracts with them. It lists the opaque functions of
+  dependencies in `opaque-<package>.txt`.
+* `track-claims` records, with private rustdoc JSON, every local, non-blanket implementation of a
+  `Lawful*` trait in the selected packages and their [contracts](#contracts), in
+  `manifest.json`. Packages without one are skipped.
+* `extract` translates each such package with Charon, starting from its lawful implementations
+  and contracts and swapping in the [models](#models-of-dependencies), then with Aeneas into
+  `gen/<package>/`, repairing each failure with a [derived option](#what-cargo-lawful-derives)
+  until Lean builds the extraction. For a package without proofs, it writes `Holds.lean` and
+  `Contracts.lean` with one goal each, tried with [`lawful_auto`](#automation).
+* `prove` builds the proofs against the fresh extraction ([What Lean checks](#what-lean-checks)).
 * `status` reports whether the extraction and the proofs are current.
 * `check` runs `track-claims`, `extract` and `prove` in order and stops on the first
   failure.
@@ -65,43 +92,36 @@ them matches the fresh extraction.
 
 ## Configuration
 
-What cargo lawful can derive automatically and what needs no audit lives in its output directory
-(`target/lawful/`), not in the repository: the derived options in `derived.json`, the extraction,
-and the proofs, which `#check_lawful` checks. `lawful.toml` at the workspace root holds the rest:
-what needs an audit, such as the assumptions (`-abstract-externals`), which `init` derives but a
-human reviews, and what cannot be derived, such as the bodies the proofs read (`--include`):
+What cargo lawful can derive and what needs no review lives in its output directory
+(`target/lawful/`): `derived.json`, the extraction and the proofs. `lawful.toml` at the
+workspace root holds the rest: the assumptions, which need an audit, and the includes, which
+depend on the proofs.
 
 ```toml
-# The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.11.0"
-# Options of Charon that cargo lawful does not derive: the bodies of functions of dependencies
-# that the proofs read (full crate names, no crate::).
-charon = [
+version = "0.11.0"              # the version of cargo lawful (cargo lawful --version)
+charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
 ]
-# Options of Aeneas: the opaque functions that the laws assume deterministic and returning on
-# every input, each an assumption to review. Each is also left opaque. Derived by init.
-aeneas = [
+aeneas = [                      # assumptions, audited; derived by init
   "-abstract-externals", "my_codec::hash",
 ]
 
 # Optional, instead of what cargo lawful derives:
-# The vicsn/aeneas build whose Charon and Aeneas extract the crates.
-release = "build-20db1d0"
-# Features that compile the implementations, in each package that has them.
-features = ["lawful"]
-# A Lake package of Lean models of third-party items (trusted).
-lean-models = "lean/models"
-# Models of dependencies in safe Rust (trusted), from a checkout of
-# https://github.com/vicsn/aeneas-models (path) or a commit of it (git and rev).
-[models]
+release = "build-20db1d0"       # the vicsn/aeneas build of Charon and Aeneas
+features = ["lawful"]           # the features that compile the implementations
+lean-models = "lean/models"     # a Lake package of Lean models (trusted)
+[models]                        # models in safe Rust (trusted): path, or git and rev
 git = "https://github.com/vicsn/aeneas-models"
 rev = "55c9d999732a28f479573c937f88b3dacb965f74"
 crates = ["bytes"]
-# Lean proof directories in the repository. Default: <output>/proofs/<package>.
-[proofs]
+[proofs]                        # proof directories in the repository; default <output>/proofs/<package>
 my-crate = "lean/proofs/MyCrate"
 ```
+
+The name of a proof directory is the name of its Lean library (by default the crate name in
+CamelCase). Its modules import the extraction as `<Lib>.Gen.Funs` and `<Lib>.Gen.Types`.
+`charon` may also hold `--start-from` of implementations of lawful traits in dependencies,
+which rustdoc of the workspace does not show (see [Future work](#future-work)).
 
 ### What cargo lawful derives
 
@@ -127,80 +147,60 @@ my-crate = "lean/proofs/MyCrate"
 
 It blames the item where a failure arises, not the items that fail because they use it, never
 leaves opaque a function of the crate under proof or an item where extraction starts, and stops
-with the failures it cannot repair. Each option is sound: an opaque item becomes an `opaque`
-constant, about which proofs assume nothing, and a hidden trait only drops clauses. The derived
+with the failures it cannot repair. Each option is sound ([What is trusted](#what-is-trusted)):
+a hidden trait only drops clauses. The derived
 options are kept in `<output>/derived.json` for the next extraction; changing the Charon
 options, release, features or models of `lawful.toml`, `Cargo.lock` or the version of cargo
 lawful derives them again.
 
-What stays in `lawful.toml`:
-
-* `-abstract-externals`, derived by `init` and reviewed (see [Assumptions](#assumptions));
-* `--include` of functions of dependencies whose bodies a proof needs. It needs no audit, as it
-  adds no assumption, but it depends on the proofs, so it is chosen while proving, by whoever
-  writes the proofs (see [Writing the proofs with an AI](#writing-the-proofs-with-an-ai));
-* `--start-from` of implementations of lawful traits in dependencies, which rustdoc of the
-  workspace does not show (see [Future work](#future-work)).
-
 ### Assumptions
 
-Each function of `-abstract-externals` becomes a field of a structure `Externals`, and each law
-is proved for every value of it whose functions return `ok` on every input. Aeneas models
-every opaque function as a function of its arguments; what the list adds is the assumption
-that each of its functions returns: no panic, no overflow and no divergence. A function the laws
-call on some input must return for the law to return `true`, so the list a law needs is the
-opaque functions it reaches. `init` derives it: Charon translates the crate with `--monomorphize`
-from the lawful implementations (the Charon of vicsn's `rust-models` branch starts from the
-methods of a trait implementation in this mode), so that each call resolves to the function it
-runs and only what the laws reach is translated, from an extraction without the old list. The
-opaque functions of that translation are the list, less those of the standard library (modeled
-in Aeneas's library) and of the modeled crates. The standard library also calls back into the
-crate (`PartialEq::ne` calls `eq`), which a translation that leaves its bodies opaque misses, so
-`init` translates a second time with them and adds the opaque functions that code outside the
-standard library calls there. A function the derivation still misses stays an `opaque`
-constant, of which nothing is assumed: the proof of a law that needs it fails rather than
-assumes too much. The list may keep a function that is called only where no input
-reaches: proving the law does not need that one.
+A law that calls an opaque function on some input returns `true` only if that function returns,
+so the assumptions a law needs are the opaque functions it reaches. `init` derives them: Charon
+translates the crate with `--monomorphize` from the lawful implementations (the Charon of vicsn's
+`rust-models` branch starts from the methods of a trait implementation in this mode), so that
+each call resolves to the function it runs and only what the laws reach is translated, from an
+extraction without the old list. The opaque functions of that translation are the list, less
+those of the standard library and of the modeled crates. The standard library also calls back
+into the crate (`PartialEq::ne` calls `eq`), which a translation that leaves its bodies opaque
+misses, so `init` translates a second time with them and adds the opaque functions that code
+outside the standard library calls there. A function the derivation misses stays opaque, so the
+proof that needs it fails. The list may keep a function that is called only where no input
+reaches.
 
 To audit an entry, find the function (`Externals` in `<output>/gen/<package>/Types.lean` lists
 them with their types), and check that it and what it calls read no hidden state (globals,
 `Cell`, randomness, time, I/O) and cannot panic on any input, including overflow, indexing and
-`unwrap`. Or remove the assumption: `--include` the function and prove that it returns.
+`unwrap`.
 
-Includes and assumptions pull against each other. Every opaque function on the path of a law
-needs one of the two. An include turns it into code to prove, which adds no assumption and needs
-no review. An entry of `-abstract-externals` turns it into an assumption, which makes the proof
-shallow but weakens the law and needs an audit. Fewer assumptions mean more includes, and an
-include brings in the function's body with everything it calls, often more opaque functions that
-need the same choice: the `PartialEq` of Tempo's `BlockBody` compares every transaction, so
-proving that it returns would mean extracting keccak and every transaction encoding, and it is
-assumed instead. More assumptions mean shorter proofs of weaker laws. And an assumption only says
-that a function returns: a law that depends on what a function computes, such as Tempo's laws on
-alloy-rlp's header decoding, needs the include, perhaps with a [contract](#contracts) on it. So
-include what a law depends on and what is small to prove, such as an error conversion whose body
-is `ok source`; assume what is deep and only has to return.
+Every opaque function on the path of a law needs an include or an assumption, and the two pull
+against each other. An include brings in the body with everything it calls, often more opaque
+functions that need the same choice: the `PartialEq` of Tempo's `BlockBody` compares every
+transaction, so including it would mean extracting keccak and every transaction encoding, and it
+is assumed instead. An assumption makes the proof shallow but the law weaker, and it only says
+that a function returns: a law that depends on what a function computes, such as Tempo's laws
+on alloy-rlp's header decoding, needs the include, perhaps with a [contract](#contracts) on it.
+So include what a law depends on and what is small to prove, such as an error conversion whose
+body is `ok source`; assume what is deep and only has to return.
 
 ### Automation
 
 `LawfulCheck.Auto` (checked, not trusted) has the tactic `lawful_auto`, which tries to close a
 goal about the extraction without help:
 
-1. A goal `∃ v, f = ok v`, `∃ v, f = ok v ∧ P v` or `f = ok v` becomes a spec, which Aeneas's
-   `step*` uses.
+1. A goal `∃ v, f = ok v`, `∃ v, f = ok v ∧ P v` or `f = ok v` becomes a spec, which `step*`
+   uses.
 2. It unfolds the extracted definitions in the goal, then `step*` steps through the program with
-   the `@[step]` specs and the hypotheses in spec form.
+   the `@[step]` specs and the hypotheses.
 3. Where `step*` stops, it unfolds the models of Rust functions of the Aeneas library and runs
    `step*` again (twice).
 4. It closes each goal left with `scalar_tac`, `simp_all`, `agrind`, `grind` or `aesop`, or fails.
 
-The statement of a law assumes of each function of an abstracted trait implementation that it
-returns, as a spec (`∀ x, f x ⦃ _ => True ⦄`, which holds exactly when `f x` returns `ok`), so
-`step*` steps over its calls.
-
-`extract` tries it on every law of a package without proofs, and the goals it closes are proved.
-On the block encoding of Tempo, without hints, it closed 22 of the 75 lemmas of a hand-written
-proof and 77 of its 101 `have` steps; aesop alone closed 11 lemmas, and Duper and lean-auto
-none that it did not. Use it on each lemma and `have` before writing a proof by hand.
+`extract` tries it on every law and contract of a package without proofs, and keeps what it
+closes. On the block encoding of Tempo, without hints, it closed 22 of the 75 lemmas of a
+hand-written proof and 77 of its 101 `have` steps; aesop alone closed 11 lemmas, and Duper and
+lean-auto none that it did not. It also proves the three contracts there. Use it on each lemma
+and `have` before writing a proof by hand.
 
 ### Contracts
 
@@ -220,17 +220,12 @@ fn contract_canonical_stays_required(rule: EncodingRule, timestamp: u64, later: 
 }
 ```
 
-A contract is a proof obligation, not an assumption, so it needs no review: a wrong one fails.
-`extract` starts Charon from each contract too, and `#check_contracts <crate>` (in
-`LawfulCheck.Contract`, checked) fails unless every contract has a theorem `<contract>.holds` of
-the statement of a claim (`claim% <contract>`) with Lean's standard axioms. When the proofs have
-no `Contracts.lean`, `extract` writes one with the theorem of every contract, tried with
-`lawful_auto` again and again while it closes more. After each contract it writes
+A contract is a proof obligation, not an assumption ([What Lean checks](#what-lean-checks)).
+`extract` writes `Contracts.lean` with the theorem of every contract, tries `lawful_auto` on
+them again and again while it closes more, and after each writes
 `@[step] theorem <contract>.spec : contract_spec% <contract>`: the contract as a step spec of the
-function it calls first, `f xs ⦃ r => k r = ok true ⦄` (with the precondition as a hypothesis),
-which `step*` uses in the proofs of the other contracts and of the laws. On Tempo's block
-encoding, `lawful_auto` proves the three contracts, one of which calls functions that only the
-assumptions describe.
+function it calls first, `f xs ⦃ r => k r = ok true ⦄` with the precondition as a hypothesis,
+which `step*` uses in the proofs of the other contracts and of the laws.
 
 A precondition may be computed by a call, as in `if !is_valid(x) { return true; }`: the spec
 then assumes `is_valid x ⦃ v => v = true ⦄` and is of the first call after it. A contract that
@@ -260,43 +255,26 @@ switches that are on in a loop with an invariant, and `lawful_auto` proves its c
 
 ### Writing the proofs with an AI
 
-The proofs need no review: `#check_lawful` accepts only a theorem of exactly each law that uses
-Lean's standard axioms, so an AI can write them. An option that makes Charon extract more
-(`--include`) adds no assumption either: without it the item is an `opaque` constant, of
-which proofs may assume nothing, and with it the item is its own translated body. The body only
-adds code whose translation Charon and Aeneas, already trusted, are relied on to get right. A
-prompt for an agent working in the workspace:
+A prompt for an agent working in the workspace:
 
 ~~~text
-Prove the laws of the Lawful* implementations of package <package> with cargo lawful.
+Prove the laws of the Lawful* implementations of package <package> with cargo lawful. Read the
+README of cargo lawful, the laws and the code they call in Rust, and the extraction in
+target/lawful/gen/<package>.
 
-The laws are the provided bool methods of the Lawful* traits (claim_* and others). For each
-implementation, #check_lawful requires a theorem <instance>.<law>.holds stating
-lawful% <instance> <law>: that the law returns ok true on every input, for every behavior of the
-functions named in -abstract-externals that returns. Read the laws and the code they call in
-Rust, the README of cargo lawful, and the generated Lean in target/lawful/gen/<package>.
+Run cargo lawful check -p <package>. Without proofs, it writes Holds.lean and Contracts.lean in
+target/lawful/proofs/<package>, with lawful_auto where it closes a goal and skip elsewhere.
+Write the proofs there, in as many files as you like (library <Lib>). Iterate with cargo lawful
+prove -p <package>, or faster with lake env lean <Lib>/File.lean in target/lawful/lean, then copy
+the file back. Try lawful_auto on each lemma and have first; then step*, scalar_tac, simp only
+with narrow lemma lists and the .eq_1 unfolding of loop definitions. Name huge instance terms
+with abbrevs. Delegate hard independent lemmas with their statements fixed.
 
-Setup: run cargo lawful check -p <package>. It extracts the crate and, without proofs, writes
-target/lawful/proofs/<package>/Holds.lean with one goal per law: lawful_auto where it closes
-the law, an open goal (skip) elsewhere. Write the proofs in
-that directory, in as many files as you like; the Lean library is <Lib> and the extraction is
-<Lib>.Gen.Funs and <Lib>.Gen.Types.
-
-Iterate: cargo lawful prove -p <package> builds the proofs against the extraction without
-extracting again. For faster turns, build single files in target/lawful/lean (lake build
-<Lib>.File, or lake env lean <Lib>/File.lean) and copy them back to the proofs directory, which
-prove copies over target/lawful/lean. Try lawful_auto on each lemma and have first. Aeneas's
-step* and scalar_tac, simp only with narrow
-lemma lists, and the .eq_1 unfolding of loop definitions help; name huge instance terms with
-abbrevs. Delegate hard independent lemmas with their statements fixed.
-
-You may change the extraction in one way: when a proof needs the body of a function or the
-definition of a type that the extraction leaves opaque (a goal stuck on a constant of
-FunsExternal.lean or TypesExternal.lean), add --include=<path> to charon in lawful.toml and run
-cargo lawful check again. An include adds no assumption. Do not change anything else: no Rust
-code, no law, no -abstract-externals (each is an assumption that a function returns, for a
-human to review), no models, and no other option. If a law needs an opaque function to return
-and no include makes the proof go through, stop and report the function. No sorry, no axiom.
+You may change one thing: when a goal is stuck on an opaque constant (FunsExternal.lean,
+TypesExternal.lean) whose body the proof needs, add --include=<path> to charon in lawful.toml and
+run cargo lawful check again. Change nothing else: no Rust code, no law, no -abstract-externals,
+no models, no other option, no sorry, no axiom. If a law needs an opaque function to return and
+no include helps, stop and report the function.
 
 Done when cargo lawful prove -p <package> reports Proved for every implementation. Report the
 includes you added and why, the lines of Lean, and what was hard.
@@ -310,9 +288,6 @@ items, so that Aeneas extracts the model like any other code. The Charon of `rel
 `--models` (the `rust-models` branch of vicsn/charon). A model states in
 `[package.metadata.model]` the versions of its crate it follows; `extract` refuses a workspace
 that locks another version.
-
-The name of a proof directory is the name of its Lean library (by default the crate name in
-CamelCase). Its modules import the extraction as `<Lib>.Gen.Funs`.
 
 ## The Anneal backend
 
@@ -424,12 +399,6 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
   rather than on every input (a change to `#check_lawful`).
 * Invariants and measures computed with arithmetic: `lawful_loop` takes the argument of a marker
   only when it is computed without calls.
-
-## Trusted base
-
-The compiler, Charon, Aeneas, Lean, the checker in `lean/LawfulCheck/Check.lean` and
-`Prelude.lean`, the Rust and Lean models, and the functions listed in `-abstract-externals`, which
-are assumed to return.
 
 ## License
 

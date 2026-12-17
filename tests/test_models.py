@@ -3,6 +3,7 @@
 import importlib.machinery
 import importlib.util
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -27,6 +28,15 @@ class Versions(unittest.TestCase):
         self.assertFalse(lawful.satisfies("2.0.0", ">=1.12.1, <2"))
         self.assertTrue(lawful.satisfies("0.2.19", "=0.2.19"))
         self.assertFalse(lawful.satisfies("0.2.20", "0.2.19"))
+
+
+    def test_examples_name_this_version(self):
+        """The README's examples and the fixtures name the version of cargo lawful, which each
+        release bumps."""
+        root = SCRIPT.parent
+        for path in [root / "README.md", *root.glob("tests/*/lawful.toml")]:
+            for found in re.findall(r'^version = "([^"]*)"', path.read_text(), re.M):
+                self.assertEqual(found, lawful.VERSION, path)
 
 
 class Config(unittest.TestCase):
