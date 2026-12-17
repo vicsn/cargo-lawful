@@ -116,7 +116,51 @@ The other options are choices about the proofs, which `init` leaves to whoever w
   returning on every input, which weakens the laws and needs review. `init` lists the opaque
   functions in `<output>/opaque-<package>.txt`;
 * `--start-from` of implementations of lawful traits in dependencies, which rustdoc of the
-  workspace does not show.
+  workspace does not show (see [Future work](#future-work)).
+
+### Writing the proofs with an AI
+
+The proofs need no review: `#check_lawful` accepts only a theorem of exactly each law that uses
+Lean's standard axioms, so an AI can write them. An option that makes Charon extract more
+(`--include`) adds no assumption either: without it the item is an `opaque` constant, of
+which proofs may assume nothing, and with it the item is its own translated body. The body only
+adds code whose translation Charon and Aeneas, already trusted, are relied on to get right. A
+prompt for an agent working in the workspace:
+
+~~~text
+Prove the laws of the Lawful* implementations of package <package> with cargo lawful.
+
+The laws are the provided bool methods of the Lawful* traits (claim_* and others). For each
+implementation, #check_lawful requires a theorem <instance>.<law>.holds stating
+lawful% <instance> <law>: that the law returns ok true on every input, for every behavior of the
+functions named in -abstract-externals that returns. Read the laws and the code they call in
+Rust, the README of cargo lawful, and the generated Lean in target/lawful/gen/<package>.
+
+Setup: run cargo lawful check -p <package>. It extracts the crate and, without proofs, writes
+target/lawful/proofs/<package>/Holds.lean with one open goal (skip) per law. Write the proofs in
+that directory, in as many files as you like; the Lean library is <Lib> and the extraction is
+<Lib>.Gen.Funs and <Lib>.Gen.Types.
+
+Iterate: cargo lawful prove -p <package> builds the proofs against the extraction without
+extracting again. For faster turns, build single files in target/lawful/lean (lake build
+<Lib>.File, or lake env lean <Lib>/File.lean) and copy them back to the proofs directory, which
+prove copies over target/lawful/lean. Aeneas's step* and scalar_tac, simp only with narrow
+lemma lists, and the .eq_1 unfolding of loop definitions help; name huge instance terms with
+abbrevs. Delegate hard independent lemmas with their statements fixed.
+
+You may change the extraction in one way: when a proof needs the body of a function or the
+definition of a type that the extraction leaves opaque (a goal stuck on a constant of
+FunsExternal.lean or TypesExternal.lean), add --include=<path> to charon in lawful.toml and run
+cargo lawful check again. An include adds no assumption. Do not change anything else: no Rust
+code, no law, no -abstract-externals (each is an assumption that a function returns, for a
+human to review), no models, and no other option. If a law needs an opaque function to return
+and no include makes the proof go through, stop and report the function. No sorry, no axiom.
+
+Done when cargo lawful prove -p <package> reports Proved for every implementation. Report the
+includes you added and why, the lines of Lean, and what was hard.
+~~~
+
+### Models of dependencies
 
 A model of a crate is a crate with the same name, module paths and signatures in safe Rust: Charon
 translates it with `--translate-all-methods` and replaces the items of the real crate with its
@@ -223,6 +267,14 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
 [hax]: https://pereq.dev/hax/manual/
 [keal]: https://github.com/QED-it/keal
 [rocq-of-rust]: https://github.com/formal-land/rocq-of-rust
+
+## Future work
+
+* `--transitive`: check the lawful implementations of the dependencies that a package reaches as
+  well, such as Commonware's `N3f1` and `FixedEpocher` used by Tempo, by starting Charon from
+  every implementation of a lawful trait in the translation. Rustdoc of the workspace does not
+  show them, so today each crate proves its own implementations (`cargo lawful check` in
+  Commonware), and a workspace that wants them checked again names them with `--start-from`.
 
 ## Trusted base
 
