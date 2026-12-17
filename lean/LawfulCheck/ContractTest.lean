@@ -50,7 +50,29 @@ theorem contract_on.holds : claim% contract_on := by
 example : contract_spec% contract_on =
     ∀ s, s.on = true → toggle s ⦃ t => (ok (!t.on) : Result Bool) = ok true ⦄ := rfl
 
-/-- info: checked the contracts [ContractTest.contract_on, ContractTest.contract_toggle] -/
+/-- Whether a switch is on, as a call. -/
+def is_on (s : Switch) : Result Bool := ok s.on
+
+/-- A precondition computed by a call: the extraction of
+`fn contract_guarded(s: Switch) -> bool { if !is_on(s) { return true; } let t = toggle(s); !t.on }`. -/
+def contract_guarded (s : Switch) : Result Bool := do
+  let v ← is_on s
+  if ¬ (v = true) then ok true else do
+    let t ← toggle s
+    ok (!t.on)
+
+theorem contract_guarded.holds : claim% contract_guarded := by
+  intro s
+  unfold contract_guarded is_on toggle
+  lawful_auto
+
+@[step] theorem contract_guarded.spec : contract_spec% contract_guarded := by
+  contract_spec_of contract_guarded.holds
+
+example : contract_spec% contract_guarded =
+    ∀ s, is_on s ⦃ v => v = true ⦄ → toggle s ⦃ t => (ok (!t.on) : Result Bool) = ok true ⦄ := rfl
+
+/-- info: checked the contracts [ContractTest.contract_guarded, ContractTest.contract_on, ContractTest.contract_toggle] -/
 #guard_msgs in
 #check_contracts ContractTest
 

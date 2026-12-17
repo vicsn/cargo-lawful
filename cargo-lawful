@@ -22,7 +22,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "proofs"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
@@ -652,6 +652,8 @@ def roster(lean, entry, verb="Scaffolding"):
 
 
 CONTRACTS = re.compile(r"lawful contracts: (\[.*\])")
+# The budget of each generated theorem: lawful_auto splits and steps through whole programs.
+HEARTBEATS = "set_option maxHeartbeats 1000000 in"
 
 
 def contracts_of(lean, entry):
@@ -678,17 +680,17 @@ def contracts_module(entry, contracts, body, spec):
              "-- is a step spec of the function it calls first, for the contracts after it and the laws.", ""]
     at = {}
     for c in contracts:
-        at[len(lines) + 1] = c
-        lines += [f"theorem {c}.holds : claim% {c} := by", f"  {body(c)}", ""]
+        at[len(lines) + 2] = c
+        lines += [HEARTBEATS, f"theorem {c}.holds : claim% {c} := by", f"  {body(c)}", ""]
         if spec(c):
             lines += [f"@[step] theorem {c}.spec : contract_spec% {c} := by",
                       f"  contract_spec_of {c}.holds", ""]
     return "\n".join(lines), at
 
 
-def trial_build(root, out, cfg, entry, name, text, keep=()):
-    """Builds the module name with text beside the files keep of the proofs, and returns the Lean
-    output."""
+def trial_build(root, out, cfg, entry, name, text, keep=(), extra=None):
+    """Builds the module name with text beside the files keep of the proofs and the files extra
+    (name to text), and returns the Lean output."""
     proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
     trial = out / "scaffold"
     shutil.rmtree(trial, ignore_errors=True)
@@ -696,6 +698,8 @@ def trial_build(root, out, cfg, entry, name, text, keep=()):
     for k in keep:
         if (proofs / k).exists():
             shutil.copyfile(proofs / k, trial / k)
+    for other, content in (extra or {}).items():
+        (trial / other).write_text(content)
     (trial / f"{name}.lean").write_text(text)
     lean = project(root, out, cfg, [dict(entry, proofs=str(trial))])
     progress = Progress("Trying lawful_auto")
@@ -709,9 +713,10 @@ def closed(output, name, at):
     """The goals of the module name, whose theorems start at the lines at, that a build closed:
     none if the build failed outside of them."""
     open_lines = {int(n) for n in re.findall(rf"{name}\.lean:(\d+):\d+: declaration uses .sorry", output)}
-    errors = [int(n) for n in re.findall(rf"{name}\.lean:(\d+):\d+: error", output)]
-    open_lines |= {n - d for n in errors for d in (0, 1)}
-    if name not in output or not all(n in at or n - 1 in at for n in errors):
+    errors = [int(n) for n in re.findall(rf"error: [^\n]*?{name}\.lean:(\d+):\d+", output)]
+    # An error is on the line of a theorem, of its set_option or of its proof.
+    open_lines |= {n + d for n in errors for d in (-1, 0, 1)}
+    if name not in output or not all(any(n + d in at for d in (-1, 0, 1)) for n in errors):
         return set()
     return {at[n] for n in at if n not in open_lines}
 
@@ -735,13 +740,17 @@ def scaffold_contracts(root, out, cfg, entry):
         if not new:
             break
         proved += new
-    text, _ = contracts_module(entry, proved + [c for c in contracts if c not in proved],
-                               lambda c: "lawful_auto" if c in proved else "skip",
+    ordered = proved + [c for c in contracts if c not in proved]
+    text, _ = contracts_module(entry, ordered, lambda c: "lawful_auto" if c in proved else "skip",
                                lambda c: c in has_spec)
     proofs.mkdir(parents=True, exist_ok=True)
     (proofs / "Contracts.lean").write_text(text)
+    # What the laws may use while the open contracts are unproved: the specs of the proved ones.
+    trial, _ = contracts_module(entry, ordered, lambda c: "lawful_auto" if c in proved else "sorry",
+                                lambda c: c in proved and c in has_spec)
     status("Scaffolded", f"{len(contracts) - len(proved)} open contracts in {proofs / 'Contracts.lean'}, "
            f"{len(proved)} closed by lawful_auto")
+    return trial
 
 
 def holds_module(entry, goals, body):
@@ -755,14 +764,14 @@ def holds_module(entry, goals, body):
         lines += [f"namespace {inst}", ""]
         for goal in goals:
             if goal[0] == inst:
-                at[len(lines) + 1] = goal
-                lines += [f"theorem {goal[1]}.holds : lawful% {inst} {goal[1]} := by",
+                at[len(lines) + 2] = goal
+                lines += [HEARTBEATS, f"theorem {goal[1]}.holds : lawful% {inst} {goal[1]} := by",
                           f"  {body(goal)}", ""]
         lines += [f"end {inst}", ""]
     return "\n".join(lines), at
 
 
-def scaffold(root, out, cfg, entry):
+def scaffold(root, out, cfg, entry, contracts=None):
     """Goals for every law of every implementation, for a package without proofs yet. Each is
     first tried with lawful_auto: the goals it closes are proved, the others are left open."""
     proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
@@ -772,8 +781,9 @@ def scaffold(root, out, cfg, entry):
     text, at = holds_module(entry, goals, lambda _: "first | lawful_auto | sorry")
     # A goal is open when its theorem uses sorry or has an error (on its line or its proof's). An
     # error elsewhere leaves every goal open. The proved contracts are step specs.
-    proved = closed(trial_build(root, out, cfg, entry, "Holds", text, keep=["Contracts.lean"]),
-                    "Holds", at)
+    extra = {"Contracts.lean": contracts} if contracts else None
+    proved = closed(trial_build(root, out, cfg, entry, "Holds", text,
+                                keep=[] if contracts else ["Contracts.lean"], extra=extra), "Holds", at)
     text, _ = holds_module(entry, goals, lambda goal: "lawful_auto" if goal in proved else "skip")
     proofs.mkdir(parents=True, exist_ok=True)
     (proofs / "Holds.lean").write_text(text)
@@ -1591,11 +1601,11 @@ def pipeline(action, root, out, cfg, selected, metadata):
             receipt["generated"][entry["package"]] = derive_and_extract(
                 root, out, cfg, by_name[entry["package"]], entry)
             save(receipt_path, receipt)
-            fresh = not proofs_of(entry).exists()
+            fresh, trial = not proofs_of(entry).exists(), None
             if entry.get("contracts") and not (proofs_of(entry) / "Contracts.lean").exists():
-                scaffold_contracts(root, out, cfg, entry)
+                trial = scaffold_contracts(root, out, cfg, entry)
             if fresh:
-                scaffold(root, out, cfg, entry)
+                scaffold(root, out, cfg, entry, trial)
             committed = proofs_of(entry) / "Gen"
             if committed.exists():
                 entry["committed_extraction_matches"] = (

@@ -65,7 +65,7 @@ human reviews, and what cannot be derived, such as the bodies the proofs read (`
 
 ```toml
 # The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.10.0"
+version = "0.11.0"
 # Options of Charon that cargo lawful does not derive: the bodies of functions of dependencies
 # that the proofs read (full crate names, no crate::).
 charon = [
@@ -211,8 +211,31 @@ which `step*` uses in the proofs of the other contracts and of the laws. On Temp
 encoding, `lawful_auto` proves the three contracts, one of which calls functions that only the
 assumptions describe.
 
-A contract has no loop, and `contract_spec%` is only about the first call. A loop invariant or
-a termination measure in Rust is future work.
+A precondition may be computed by a call, as in `if !is_valid(x) { return true; }`: the spec
+then assumes `is_valid x ⦃ v => v = true ⦄` and is of the first call after it. A contract that
+needs a value computed by another call takes it as a parameter, with a precondition that
+relates the two.
+
+### Loops
+
+Aeneas extracts a loop as a function of its own that calls itself. Where a program calls such a
+function, `lawful_auto` proves it by induction over the iterations (`lawful_loop`): the state
+is the arguments that the recursive calls change, the postcondition is the one the program
+needs, and the induction hypothesis is a step spec of the recursive call. Two functions of the
+workspace, which do nothing at run time, mark a loop for it when called in its body:
+
+```rust
+/// Marks the invariant of the loop it is called in: it holds at the start of every iteration.
+fn lawful_invariant(_holds: bool) {}
+
+/// Marks a number that every iteration of the loop it is called in decreases.
+fn lawful_decreases(_measure: usize) {}
+```
+
+Without `lawful_decreases`, the measure is the sum of the lengths of the slices of the state.
+Both arguments must be computed from the loop's variables without calls; Aeneas makes
+arithmetic a call, so they are comparisons such as `count <= 100`. The test fixture counts the
+switches that are on in a loop with an invariant, and `lawful_auto` proves its contract.
 
 ### Writing the proofs with an AI
 
@@ -276,7 +299,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.10.0"
+version = "0.11.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
@@ -378,10 +401,8 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
 * Fewer assumptions: drop from `-abstract-externals` the functions that only calls no input
   reaches make, and assume of each function that it returns on the inputs the laws give it
   rather than on every input (a change to `#check_lawful`).
-* Loop invariants and termination measures in Rust: a loop is extracted as a recursive function
-  of its own, which a Rust function cannot name, so a contract cannot state its invariant yet.
-  A marker such as `lawful::invariant!(...)` in the loop body, which `extract` turns into the
-  induction of the loop's proof, would.
+* Invariants and measures computed with arithmetic: `lawful_loop` takes the argument of a marker
+  only when it is computed without calls.
 
 ## Trusted base
 

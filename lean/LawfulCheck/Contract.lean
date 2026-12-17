@@ -18,6 +18,9 @@ A contract is a proof obligation, not an assumption: `#check_contracts ns` fails
 contract under `ns` has a theorem `holds` of the statement of a claim (`claim%`), with Lean's standard
 axioms. Once proved, `contract_spec% c` states it as a step spec of its first call: if `c args`
 is `do let r ← f xs; k r`, the spec is `f xs ⦃ r => k r = ok true ⦄`, under the same hypotheses.
+A precondition comes first (`if !p { return true; }`) and is one more hypothesis; when it is
+computed by a call `x ← g ys`, the hypothesis is `g ys ⦃ x => p x ⦄` and the spec is of the first
+call after it.
 `cargo lawful` writes it with `@[step]` after each contract, so that the proofs of the laws and of the
 other contracts step over the call with it.
 -/
@@ -56,6 +59,31 @@ theorem spec_of_ite_pos {p : Prop} [Decidable p] {α : Type _} {m : Result α} {
     m ⦃ r => k r = ok true ⦄ := by
   rw [ite_eq_left hp] at h
   exact spec_of_bind_eq h
+
+open Aeneas Aeneas.Std Result in
+/-- A contract whose precondition `q x` is computed by a call `x ← m` (`if !q(x) { return true; }`), where
+`m` returns an `x` with `q x`: the rest of the contract returns `true`. -/
+theorem eq_of_guard_not {β : Type _} {m : Result β} {q : β → Prop} [∀ x, Decidable (q x)]
+    {rest : Result Bool} (h : (do let x ← m; if ¬q x then ok true else rest) = ok true)
+    (hm : m ⦃ x => q x ⦄) : rest = ok true := by
+  obtain ⟨x, hx, hq⟩ := LawfulCheck.exists_of_spec hm
+  simpa [hx, hq] using h
+
+open Aeneas Aeneas.Std Result in
+/-- As `eq_of_guard_not`, for `if c x { return true; }`. -/
+theorem eq_of_guard_neg {β : Type _} {m : Result β} {c : β → Prop} [∀ x, Decidable (c x)]
+    {rest : Result Bool} (h : (do let x ← m; if c x then ok true else rest) = ok true)
+    (hm : m ⦃ x => ¬c x ⦄) : rest = ok true := by
+  obtain ⟨x, hx, hc⟩ := LawfulCheck.exists_of_spec hm
+  simpa [hx, hc] using h
+
+open Aeneas Aeneas.Std Result in
+/-- As `eq_of_guard_not`, for `if c x { ... } else { true }`. -/
+theorem eq_of_guard_pos {β : Type _} {m : Result β} {c : β → Prop} [∀ x, Decidable (c x)]
+    {rest : Result Bool} (h : (do let x ← m; if c x then rest else ok true) = ok true)
+    (hm : m ⦃ x => c x ⦄) : rest = ok true := by
+  obtain ⟨x, hx, hc⟩ := LawfulCheck.exists_of_spec hm
+  simpa [hx, hc] using h
 
 end LawfulCheck
 
@@ -110,6 +138,24 @@ def contractSpec (c : Name) : MetaM Expr := do
         else throwError "{c} does not start with a precondition and a call"
       else pure (none, e)
     let some (m, k) := bindParts? e | throwError "{c} does not start with a call"
+    -- A precondition computed by a call: `do let x ← m; if (¬)q x then ok true else rest`, where `rest`
+    -- does not use `x`. The spec is of the first call of `rest`, given that `m` lets it run.
+    let some β ← resultOf? (← inferType m) | throwError "the first call of {c} is not a program"
+    let guard? ← withLocalDeclD `x β fun x => do
+      let b := (k.beta #[x]).headBeta
+      unless pre.isNone && b.isAppOfArity ``ite 5 do return none
+      let cond := b.getArg! 1
+      let (go, rest) ←
+        if isOkTrue (b.getArg! 3) then
+          pure (if cond.isAppOfArity ``Not 1 then cond.appArg! else mkNot cond, b.getArg! 4)
+        else if isOkTrue (b.getArg! 4) then pure (cond, b.getArg! 3)
+        else return none
+      if rest.containsFVar x.fvarId! then return none
+      let some (m', k') := bindParts? rest | return none
+      return some (← mkAppM ``Aeneas.Std.WP.spec #[m, ← mkLambdaFVars #[x] go], m', k')
+    let (pre, m, k) := match guard? with
+      | some (hm, m', k') => (some hm, m', k')
+      | none => (pre, m, k)
     let some α ← resultOf? (← inferType m) | throwError "the first call of {c} is not a program"
     let post ← withLocalDeclD `r α fun r => do
       mkLambdaFVars #[r] (← mkEq (k.beta #[r]) rhs)
@@ -141,4 +187,10 @@ macro "contract_spec_of " h:ident : tactic =>
     | (apply LawfulCheck.spec_of_bind_eq; apply $h <;> assumption)
     | (refine LawfulCheck.spec_of_ite_not ?_ (by assumption); apply $h <;> assumption)
     | (refine LawfulCheck.spec_of_ite_neg ?_ (by assumption); apply $h <;> assumption)
-    | (refine LawfulCheck.spec_of_ite_pos ?_ (by assumption); apply $h <;> assumption)))
+    | (refine LawfulCheck.spec_of_ite_pos ?_ (by assumption); apply $h <;> assumption)
+    | (refine LawfulCheck.spec_of_bind_eq (LawfulCheck.eq_of_guard_not ?_ (by assumption));
+       apply $h <;> assumption)
+    | (refine LawfulCheck.spec_of_bind_eq (LawfulCheck.eq_of_guard_neg ?_ (by assumption));
+       apply $h <;> assumption)
+    | (refine LawfulCheck.spec_of_bind_eq (LawfulCheck.eq_of_guard_pos ?_ (by assumption));
+       apply $h <;> assumption)))
