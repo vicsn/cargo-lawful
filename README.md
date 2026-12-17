@@ -159,6 +159,19 @@ them with their types), and check that it and what it calls read no hidden state
 `Cell`, randomness, time, I/O) and cannot panic on any input, including overflow, indexing and
 `unwrap`. Or remove the assumption: `--include` the function and prove that it returns.
 
+Includes and assumptions pull against each other. Every opaque function on the path of a law
+needs one of the two. An include turns it into code to prove, which adds no assumption and needs
+no review. An entry of `-abstract-externals` turns it into an assumption, which makes the proof
+shallow but weakens the law and needs an audit. Fewer assumptions mean more includes, and an
+include brings in the function's body with everything it calls, often more opaque functions that
+need the same choice: the `PartialEq` of Tempo's `BlockBody` compares every transaction, so
+proving that it returns would mean extracting keccak and every transaction encoding, and it is
+assumed instead. More assumptions mean shorter proofs of weaker laws. And an assumption only says
+that a function returns: a law that depends on what a function computes, such as Tempo's laws on
+alloy-rlp's header decoding, needs the include, perhaps with a [contract](#contracts) on it. So
+include what a law depends on and what is small to prove, such as an error conversion whose body
+is `ok source`; assume what is deep and only has to return.
+
 ### Automation
 
 `LawfulCheck.Auto` (checked, not trusted) has the tactic `lawful_auto`, which tries to close a
