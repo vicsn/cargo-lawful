@@ -19,6 +19,25 @@ class Implied(unittest.TestCase):
         self.assertEqual(lawful.implied_opaque(cfg), ["--opaque=a::_::f", "--opaque=b::g"])
 
 
+class Assumptions(unittest.TestCase):
+    def test_without(self):
+        cfg = dict(aeneas=["-split-files", "-abstract-externals", "a::f", "-x"])
+        self.assertEqual(lawful.without_assumptions(cfg)["aeneas"], ["-split-files", "-x"])
+
+    def test_write_replaces_and_keeps(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "lawful.toml"
+            path.write_text('version = "1"\n# about\naeneas = [\n  # old\n  "-abstract-externals", "a::{impl X for Y]}::f",\n  "-x",\n]\n\n[models]\ncrates = []\n')
+            cfg = dict(aeneas=["-abstract-externals", "a::{impl X for Y]}::f", "-x"])
+            lawful.write_assumptions(path, cfg, ["b::g", "c::_::h"])
+            text = path.read_text()
+        import tomllib
+        parsed = tomllib.loads(text)
+        self.assertEqual(parsed["aeneas"], ["-x", "-abstract-externals", "b::g", "-abstract-externals", "c::_::h"])
+        self.assertEqual(parsed["models"], {"crates": []})
+        self.assertIn("# about", text)
+
+
 class Defaults(unittest.TestCase):
     def test_minimal(self):
         with tempfile.TemporaryDirectory() as root:

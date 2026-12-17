@@ -20,9 +20,9 @@ cargo lawful check -p crate   # only the given packages (repeatable)
 
 ## Commands
 
-* `init` writes a `lawful.toml` with only the version when there is none, extracts, and lists
-  the opaque functions of dependencies in `opaque-<package>.txt`: the candidates for
-  `--include` and `-abstract-externals`.
+* `init` writes a `lawful.toml` when there is none and derives its `-abstract-externals` (see
+  [Assumptions](#assumptions)), replacing those it had, then extracts with them. It lists the
+  opaque functions of dependencies in `opaque-<package>.txt`.
 * `track-claims` runs rustdoc (private items, JSON) on each selected package and records every
   local, non-blanket implementation of a `Lawful*` trait in `manifest.json`: trait, implementing
   type, span and overridden methods. Packages without one are skipped.
@@ -55,18 +55,22 @@ them matches the fresh extraction.
 
 ## Configuration
 
-`lawful.toml` at the workspace root holds only what cargo lawful cannot derive:
+What cargo lawful can derive automatically and what needs no audit lives in its output directory
+(`target/lawful/`), not in the repository: the derived options in `derived.json`, the extraction,
+and the proofs, which `#check_lawful` checks. `lawful.toml` at the workspace root holds the rest:
+what needs an audit, such as the assumptions (`-abstract-externals`), which `init` derives but a
+human reviews, and what cannot be derived, such as the bodies the proofs read (`--include`):
 
 ```toml
 # The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.5.0"
+version = "0.6.0"
 # Options of Charon that cargo lawful does not derive: the bodies of functions of dependencies
 # that the proofs read (full crate names, no crate::).
 charon = [
   "--include=my_codec::decode",
 ]
 # Options of Aeneas: the opaque functions that the laws assume deterministic and returning on
-# every input, each an assumption to review. Each is also left opaque.
+# every input, each an assumption to review. Each is also left opaque. Derived by init.
 aeneas = [
   "-abstract-externals", "my_codec::hash",
 ]
@@ -115,17 +119,38 @@ It blames the item where a failure arises, not the items that fail because they 
 leaves opaque a function of the crate under proof or an item where extraction starts, and stops
 with the failures it cannot repair. Each option is sound: an opaque item becomes an `opaque`
 constant, about which proofs assume nothing, and a hidden trait only drops clauses. The derived
-options are kept in `<output>/derived.json` for the next extraction; changing `lawful.toml`,
-`Cargo.lock` or the version of cargo lawful derives them again.
+options are kept in `<output>/derived.json` for the next extraction; changing the Charon
+options, release, features or models of `lawful.toml`, `Cargo.lock` or the version of cargo
+lawful derives them again.
 
-What stays in `lawful.toml` are choices about the proofs:
+What stays in `lawful.toml`:
 
-* `--include` of functions of dependencies whose bodies a proof needs. It adds no assumption, so
-  whoever writes the proofs may add it (see [Writing the proofs with an AI](#writing-the-proofs-with-an-ai));
-* `-abstract-externals` of opaque functions that the laws may assume deterministic and returning
-  on every input, which weakens the laws and needs review (see [Future work](#future-work));
+* `-abstract-externals`, derived by `init` and reviewed (see [Assumptions](#assumptions));
+* `--include` of functions of dependencies whose bodies a proof needs. It needs no audit, as it
+  adds no assumption, but it depends on the proofs, so it is chosen while proving, by whoever
+  writes the proofs (see [Writing the proofs with an AI](#writing-the-proofs-with-an-ai));
 * `--start-from` of implementations of lawful traits in dependencies, which rustdoc of the
   workspace does not show (see [Future work](#future-work)).
+
+### Assumptions
+
+Each function of `-abstract-externals` becomes a field of a structure `Externals`, and each law
+is proved for every value of it whose functions return `ok` on every input. Aeneas models
+every opaque function as a function of its arguments; what the list adds is the assumption
+that each of its functions returns: no panic, no overflow and no divergence. A function the laws
+call on some input must return for the law to return `true`, so the list a law needs is the
+opaque functions it reaches. `init` derives it: Charon translates the crate with `--monomorphize`
+from the lawful implementations (the Charon of vicsn's `rust-models` branch starts from the
+methods of a trait implementation in this mode), so that each call resolves to the function it
+runs and only what the laws reach is translated, from an extraction without the old list. The
+opaque functions of that translation are the list, less those of the standard library (modeled
+in Aeneas's library) and of the modeled crates. The list may keep a function that is called only where no input
+reaches: proving the law does not need that one.
+
+To audit an entry, find the function (`Externals` in `<output>/gen/<package>/Types.lean` lists
+them with their types), and check that it and what it calls read no hidden state (globals,
+`Cell`, randomness, time, I/O) and cannot panic on any input, including overflow, indexing and
+`unwrap`. Or remove the assumption: `--include` the function and prove that it returns.
 
 ### Writing the proofs with an AI
 
@@ -187,7 +212,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.5.0"
+version = "0.6.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
@@ -284,13 +309,9 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
   every implementation of a lawful trait in the translation. Rustdoc of the workspace does not
   show them, so today each crate proves its own implementations (`cargo lawful check` in
   Commonware), and a workspace that wants them checked again names them with `--start-from`.
-* Deriving `-abstract-externals`: every opaque function that a law reaches must return for the
-  law to return `true`, so the list is the opaque functions reachable from the laws, short of
-  calls no input reaches. Following every implementation of a called trait method
-  overapproximates it (78 functions outside the standard library for Tempo's laws, against the 15
-  of its reviewed list). Charon's `--monomorphize` resolves each call to the implementation it
-  runs, which should bring the list close to the needed one; it would then be derived and written
-  to an assumptions report for review, rather than chosen in `lawful.toml`.
+* Fewer assumptions: drop from `-abstract-externals` the functions that only calls no input
+  reaches make, and assume of each function that it returns on the inputs the laws give it
+  rather than on every input (a change to `#check_lawful`).
 
 ## Trusted base
 
