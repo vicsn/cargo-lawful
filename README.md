@@ -20,8 +20,9 @@ cargo lawful check -p crate   # only the given packages (repeatable)
 
 ## Commands
 
-* `init` writes `lawful.toml` when there is none (see [Writing lawful.toml](#writing-lawfultoml))
-  and adds the Charon options that the extraction needs, until it goes through.
+* `init` writes a `lawful.toml` with only the version when there is none, extracts, and lists
+  the opaque functions of dependencies in `opaque-<package>.txt`: the candidates for
+  `--include` and `-abstract-externals`.
 * `track-claims` runs rustdoc (private items, JSON) on each selected package and records every
   local, non-blanket implementation of a `Lawful*` trait in `manifest.json`: trait, implementing
   type, span and overridden methods. Packages without one are skipped.
@@ -31,7 +32,9 @@ cargo lawful check -p crate   # only the given packages (repeatable)
   trait of another crate (whose provided methods are the laws), and replacing the modeled crates with
   their models (`--models`), then Aeneas, and writes the Lean definitions to `gen/<package>/`. Items
   that Aeneas neither extracts nor models become `opaque` constants. For a package without proofs
-  yet it writes `Holds.lean` with an open goal for each law, from `#lawful_roster`.
+  yet it writes `Holds.lean` with an open goal for each law, from `#lawful_roster`. It builds
+  the extraction with Lean, and repairs each failure of Charon, Aeneas or Lean with a derived
+  option (see [What cargo lawful derives](#what-cargo-lawful-derives)).
 * `prove` assembles one Lake project from the bundled checker, the Lean models, and each package's
   proofs with its fresh extraction in `Gen/`, and builds it. The root module of each package runs
   `#check_lawful <crate>`, which fails unless every implementation leaves each law at the trait's
@@ -52,47 +55,51 @@ them matches the fresh extraction.
 
 ## Configuration
 
-`lawful.toml` at the workspace root:
+`lawful.toml` at the workspace root holds only what cargo lawful cannot derive:
 
 ```toml
 # The version of cargo lawful this configuration is for (cargo lawful --version).
-version = "0.4.0"
-# The vicsn/aeneas build whose Charon and Aeneas extract the crates.
-release = "build-20db1d0"
-# Options of Charon, with full crate names (no crate::).
+version = "0.5.0"
+# Options of Charon that cargo lawful does not derive: the bodies of functions of dependencies
+# that the proofs read (full crate names, no crate::).
 charon = [
-  "--include=my_codec::*",
-  "--opaque=my_crate::network::*",
+  "--include=my_codec::decode",
 ]
-# Options of Aeneas. Paths are relative to the workspace root.
+# Options of Aeneas: the opaque functions that the laws assume deterministic and returning on
+# every input, each an assumption to review. Each is also left opaque.
 aeneas = [
   "-abstract-externals", "my_codec::hash",
 ]
 
-# Optional: features that compile the implementations, in each package that has them.
+# Optional, instead of what cargo lawful derives:
+# The vicsn/aeneas build whose Charon and Aeneas extract the crates.
+release = "build-20db1d0"
+# Features that compile the implementations, in each package that has them.
 features = ["lawful"]
-# Optional: a Lake package of Lean models of third-party items (trusted).
+# A Lake package of Lean models of third-party items (trusted).
 lean-models = "lean/models"
-
-# Optional: models of dependencies in safe Rust (trusted), from a checkout of
+# Models of dependencies in safe Rust (trusted), from a checkout of
 # https://github.com/vicsn/aeneas-models (path) or a commit of it (git and rev).
 [models]
 git = "https://github.com/vicsn/aeneas-models"
-rev = "934a125867c055f929adcbb43a5ab0889ae7bab2"
+rev = "55c9d999732a28f479573c937f88b3dacb965f74"
 crates = ["bytes"]
-
-# Optional: Lean proof directories in the repository. Default: <output>/proofs/<package>.
+# Lean proof directories in the repository. Default: <output>/proofs/<package>.
 [proofs]
 my-crate = "lean/proofs/MyCrate"
 ```
 
-### Writing lawful.toml
+### What cargo lawful derives
 
-`cargo lawful init` writes a `lawful.toml` with the features named `formal` or `lawful` of the
-workspace's packages and the models of [aeneas-models](https://github.com/vicsn/aeneas-models)
-that cover the versions the workspace locks. Then it extracts and adds, round after round, the
-Charon option that repairs each failure of Charon, Aeneas or Lean in the extraction, until the
-extraction builds and a `Holds.lean` with an open goal per law is written:
+* `release`: the build this version of cargo lawful pins (`build-rust-models.local`).
+* `features`: the features named `formal` or `lawful` of the workspace's packages.
+* `[models]`: the models of [aeneas-models](https://github.com/vicsn/aeneas-models), at the
+  commit this version pins, that cover every version of their crate the workspace locks.
+* The module of each lawful trait of another crate (`--include`), whose provided methods are the
+  laws, and `--opaque` for each function of `-abstract-externals`.
+* The Charon options that make the extraction go through. `extract` repairs each failure of
+  Charon, Aeneas, or Lean on the extraction with one option and extracts again, until Lean
+  builds the extraction:
 
 | Failure | Option |
 | --- | --- |
@@ -107,14 +114,16 @@ extraction builds and a `Holds.lean` with an open goal per law is written:
 It blames the item where a failure arises, not the items that fail because they use it, never
 leaves opaque a function of the crate under proof or an item where extraction starts, and stops
 with the failures it cannot repair. Each option is sound: an opaque item becomes an `opaque`
-constant, about which proofs assume nothing, and a hidden trait only drops clauses.
+constant, about which proofs assume nothing, and a hidden trait only drops clauses. The derived
+options are kept in `<output>/derived.json` for the next extraction; changing `lawful.toml`,
+`Cargo.lock` or the version of cargo lawful derives them again.
 
-The other options are choices about the proofs, which `init` leaves to whoever writes them:
+What stays in `lawful.toml` are choices about the proofs:
 
-* `--include` of functions of dependencies whose bodies a proof needs;
-* `-abstract-externals` (Aeneas) of opaque functions that the laws may assume deterministic and
-  returning on every input, which weakens the laws and needs review. `init` lists the opaque
-  functions in `<output>/opaque-<package>.txt`;
+* `--include` of functions of dependencies whose bodies a proof needs. It adds no assumption, so
+  whoever writes the proofs may add it (see [Writing the proofs with an AI](#writing-the-proofs-with-an-ai));
+* `-abstract-externals` of opaque functions that the laws may assume deterministic and returning
+  on every input, which weakens the laws and needs review (see [Future work](#future-work));
 * `--start-from` of implementations of lawful traits in dependencies, which rustdoc of the
   workspace does not show (see [Future work](#future-work)).
 
@@ -178,7 +187,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.4.0"
+version = "0.5.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
@@ -275,6 +284,13 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
   every implementation of a lawful trait in the translation. Rustdoc of the workspace does not
   show them, so today each crate proves its own implementations (`cargo lawful check` in
   Commonware), and a workspace that wants them checked again names them with `--start-from`.
+* Deriving `-abstract-externals`: every opaque function that a law reaches must return for the
+  law to return `true`, so the list is the opaque functions reachable from the laws, short of
+  calls no input reaches. Following every implementation of a called trait method
+  overapproximates it (78 functions outside the standard library for Tempo's laws, against the 15
+  of its reviewed list). Charon's `--monomorphize` resolves each call to the implementation it
+  runs, which should bring the list close to the needed one; it would then be derived and written
+  to an assumptions report for review, rather than chosen in `lawful.toml`.
 
 ## Trusted base
 

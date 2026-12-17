@@ -22,7 +22,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "proofs"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
@@ -32,6 +32,14 @@ BACKENDS = ("aeneas", "anneal")
 AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
           "-extra-includes", "LawfulCheck.Prelude", "-filter-trait-methods"]
 IGNORED = {".git", ".lake", "target", "__pycache__"}
+# The defaults of what lawful.toml leaves out: the build of vicsn/aeneas whose Charon has
+# --models, the commit of aeneas-models and the crates it models there, and the features that
+# conventionally compile the implementations of the lawful traits.
+DEFAULT_RELEASE = "build-rust-models.local"
+MODELS_GIT = "https://github.com/vicsn/aeneas-models"
+MODELS_REV = "55c9d999732a28f479573c937f88b3dacb965f74"
+MODELED_CRATES = ("bytes", "num-traits")
+FEATURES = ("formal", "lawful")
 
 
 # The output of the tools goes to LOG unless VERBOSE; a failure shows its last lines.
@@ -215,14 +223,21 @@ def config(root):
     cfg.setdefault("backend", "aeneas")
     if cfg["backend"] not in BACKENDS:
         raise ValueError(f"{CONFIG}: backend must be one of {list(BACKENDS)}")
+    if cfg["backend"] == "aeneas":
+        cfg.setdefault("release", DEFAULT_RELEASE)
     if not isinstance(cfg.get("release"), str):
         raise ValueError(f"{CONFIG} must name the release of the backend's tools in release")
-    for key in ("charon", "aeneas", "anneal", "features"):
+    for key in ("charon", "aeneas", "anneal"):
         cfg.setdefault(key, [])
-        if not all(isinstance(a, str) for a in cfg[key]):
+    # Without features or models, cargo lawful derives them (resolve).
+    for key in ("charon", "aeneas", "anneal", "features"):
+        if key in cfg and not all(isinstance(a, str) for a in cfg[key]):
             raise ValueError(f"{CONFIG}: {key} must be a list of strings")
+    cfg.setdefault("features", None)
     cfg.setdefault("proofs", {})
-    models = cfg.setdefault("models", {})
+    models = cfg.setdefault("models", None)
+    if models is None:
+        return cfg
     if not isinstance(models, dict) or set(models) - MODEL_KEYS:
         raise ValueError(f"{CONFIG}: models must be a table with keys among {sorted(MODEL_KEYS)}")
     if models:
@@ -230,6 +245,31 @@ def config(root):
             raise ValueError(f"{CONFIG}: models needs either path, or git and rev")
         if not all(isinstance(c, str) for c in models.get("crates", [])):
             raise ValueError(f"{CONFIG}: models.crates must be a list of crate names")
+    return cfg
+
+
+def locked_versions(root):
+    lock = tomllib.loads((root / "Cargo.lock").read_text())
+    locked = {}
+    for package in lock.get("package", []):
+        locked.setdefault(package["name"], []).append(package["version"])
+    return locked
+
+
+def resolve(root, metadata, cfg):
+    """Fill in what lawful.toml leaves out: the features named formal or lawful of the
+    workspace's packages, and the models of aeneas-models at MODELS_REV that cover the versions
+    the workspace locks."""
+    if cfg["features"] is None:
+        cfg["features"] = sorted({f for p in metadata["packages"] for f in p["features"]
+                                  if f in FEATURES})
+    if cfg["models"] is None:
+        cfg["models"] = {}
+        if cfg["backend"] == "aeneas" and set(MODELED_CRATES) & set(locked_versions(root)):
+            default = dict(git=MODELS_GIT, rev=MODELS_REV)
+            crates = available_models(root, dict(models=default))
+            if crates:
+                cfg["models"] = dict(default, crates=crates)
     return cfg
 
 
@@ -442,8 +482,16 @@ def tools_paths(cfg):
     return charon, aeneas
 
 
-def extract(root, out, cfg, package, entry):
-    """Charon and Aeneas on the production crate, starting from its lawful implementations."""
+def implied_opaque(cfg):
+    """An abstracted function is opaque: -abstract-externals PATTERN implies --opaque=PATTERN."""
+    names = cfg["aeneas"]
+    return [f"--opaque={names[i + 1]}" for i, a in enumerate(names[:-1])
+            if a == "-abstract-externals"]
+
+
+def extract(root, out, cfg, package, entry, derived=()):
+    """Charon and Aeneas on the production crate, starting from its lawful implementations, with
+    the options of lawful.toml and the derived ones."""
     charon, aeneas = tools_paths(cfg)
     lib = entry["lib"]
     starts = sorted({f"--start-from={{impl {i['trait']} for _}}" for i in entry["impls"]})
@@ -456,7 +504,8 @@ def extract(root, out, cfg, package, entry):
     try:
         llbc = stage / f"{package['crate']}.llbc"
         code = run(root, charon, "cargo", "--preset=aeneas", "--dest-file", llbc, *starts,
-                   *law_includes(entry), *models, *cfg["charon"], "--", "--locked", "--lib",
+                   *law_includes(entry), *implied_opaque(cfg), *models, *cfg["charon"],
+                   *derived, "--", "--locked", "--lib",
                    "-p", package["name"], *features(cfg, package),
                    CARGO_TARGET_DIR=out / "cache/charon", check=False,
                    progress=progress, span=(0.0, 0.7))
@@ -815,11 +864,6 @@ def anneal_prove(out, cfg, entries, proofs_of):
 # functions of dependencies to extract rather than leave opaque (--include) and which opaque
 # functions the laws may assume deterministic and total (-abstract-externals).
 
-DEFAULT_RELEASE = "build-rust-models.local"
-MODELS_GIT = "https://github.com/vicsn/aeneas-models"
-MODELS_REV = "55c9d999732a28f479573c937f88b3dacb965f74"
-# The features that conventionally compile the implementations of the lawful traits.
-FEATURES = ("formal", "lawful")
 ROUNDS = 12
 # A location that Aeneas reports with an error, or as a use of a definition it could not
 # translate, and an error of Lean in the generated code.
@@ -827,17 +871,10 @@ LOCATION = re.compile(r"^Source: '([^']*)', lines (\d+):(\d+)-(\d+):(\d+)", re.M
 LEAN_ERROR = re.compile(r"^error: \S*?/Gen/(\w+)\.lean:(\d+):\d+: (.*)$", re.M)
 
 
-def toml_list(values):
-    return "[" + ", ".join(json.dumps(v) for v in values) + "]"
-
-
 def available_models(root, cfg):
     """The crates of the model repository whose model covers every version the workspace locks."""
     base = models_root(root, cfg)
-    lock = tomllib.loads((root / "Cargo.lock").read_text())
-    locked = {}
-    for package in lock.get("package", []):
-        locked.setdefault(package["name"], []).append(package["version"])
+    locked = locked_versions(root)
     found = []
     for manifest in sorted((base / "models").glob("*/Cargo.toml")):
         name = manifest.parent.name
@@ -848,81 +885,24 @@ def available_models(root, cfg):
     return found
 
 
-def skeleton(root, metadata, release):
-    names = sorted({f for p in metadata["packages"] for f in p["features"] if f in FEATURES})
-    models = available_models(root, dict(models=dict(git=MODELS_GIT, rev=MODELS_REV)))
-    lines = [
-        "# cargo lawful (https://github.com/vicsn/cargo-lawful) extracts every implementation of a",
-        "# Lawful* trait to Lean with Charon and Aeneas and checks the proof of each of its laws.",
-        "# Written by cargo lawful init, which adds the Charon options the extraction needs.",
-        "",
-        f'version = "{VERSION}"',
-        "# The build of https://github.com/vicsn/aeneas whose Charon and Aeneas extract the crates.",
-        f'release = "{release}"',
-        "# Features that compile the implementations, enabled in each package that has them.",
-        f"features = {toml_list(names)}",
-        "",
-        "# Options of Charon. Extraction starts from each implementation of a Lawful* trait and",
-        "# includes the modules of the traits.",
-        "charon = [",
-        "]",
-        "",
-        "# Options of Aeneas, such as -abstract-externals PATTERN: the laws may assume that the",
-        "# opaque functions it names are deterministic and return on every input.",
-        "aeneas = [",
-        "]",
-    ]
-    if models:
-        lines += ["", "# Models of dependencies in safe Rust (trusted): the items of each model replace",
-                  "# those of the crate it models.", "[models]", f'git = "{MODELS_GIT}"',
-                  f'rev = "{MODELS_REV}"', f"crates = {toml_list(models)}"]
-    return "\n".join(lines) + "\n"
+SKELETON = f"""\
+# cargo lawful (https://github.com/vicsn/cargo-lawful) extracts every implementation of a
+# Lawful* trait to Lean with Charon and Aeneas and checks the proof of each of its laws. It
+# derives the rest (release, features, models, and the Charon options the extraction needs) and
+# keeps it in its output directory, derived.json.
 
+version = "{VERSION}"
 
-def skip_trivia(text, i):
-    """The index of the next character of text from i that is not whitespace or a comment."""
-    while i < len(text):
-        if text[i] in " \t\r\n":
-            i += 1
-        elif text[i] == "#":
-            while i < len(text) and text[i] != "\n":
-                i += 1
-        else:
-            break
-    return i
+# Options of Charon that cargo lawful does not derive: --include of the bodies of functions of
+# dependencies that the proofs need.
+charon = [
+]
 
-
-def append_options(path, key, options, comment):
-    """Append options to the top-level array key of a TOML file, keeping its text."""
-    text = path.read_text()
-    start = re.search(rf"^{re.escape(key)}\s*=\s*\[", text, re.M)
-    body = "".join(f"  {json.dumps(o)},\n" for o in options)
-    if not start:
-        table = re.search(r"^\[", text, re.M)
-        at = table.start() if table else len(text)
-        text = text[:at] + f"{key} = [\n  # {comment}\n{body}]\n\n" + text[at:]
-        path.write_text(text)
-        return
-    # Find the closing bracket, skipping strings and comments; note whether the last element
-    # has a trailing comma.
-    i, last = start.end(), "["
-    while True:
-        i = skip_trivia(text, i)
-        c = text[i]
-        if c == "]":
-            break
-        if c in "\"'":
-            quote = text[i] * 3 if text.startswith(text[i] * 3, i) else text[i]
-            j = i + len(quote)
-            while not text.startswith(quote, j):
-                j += 2 if text[j] == "\\" and quote == '"' else 1
-            i, last = j + len(quote), "value"
-        else:
-            last = c
-            i += 1
-    comma = "" if last in "[," else ","
-    text = text[:i].rstrip() + comma + f"\n  # {comment}\n" + body + text[i:]
-    path.write_text(text)
+# Options of Aeneas: -abstract-externals PATTERN for each opaque function that the laws may
+# assume deterministic and returning on every input. Each is an assumption to review.
+aeneas = [
+]
+"""
 
 
 def span_of(meta):
@@ -937,6 +917,21 @@ def span_of(meta):
 def name_pattern(name):
     """A Charon pattern of an item: its path, with _ for each implementation block."""
     return "::".join(e["Ident"][0] if "Ident" in e else "_" for e in name)
+
+
+def simple_pattern(pattern):
+    """A name pattern of Aeneas with _ for each implementation block, which Charon parses."""
+    out, depth = "", 0
+    for c in pattern:
+        if c == "{":
+            if depth == 0:
+                out += "_"
+            depth += 1
+        elif c == "}":
+            depth -= 1
+        elif depth == 0:
+            out += c
+    return out
 
 
 STD = {"core", "alloc", "std"}
@@ -976,7 +971,8 @@ class Diagnosis:
     def blame(self, pattern, why, trait=False, started=False):
         crate = pattern.split("::")[0]
         whole = f"--opaque={crate}::*"
-        if crate not in self.protected and whole not in self.cfg["charon"]:
+        if crate not in self.protected and whole not in self.cfg["charon"] \
+                and f"--include={crate}::*" not in self.cfg["charon"]:
             self.repairs.setdefault(whole, why)
         elif started:
             self.stuck.append(f"{pattern}, where extraction starts: {why}")
@@ -1058,7 +1054,7 @@ class Diagnosis:
                     yield meta, f"Aeneas failed at {path}:{n[0]}"
 
         blocks = re.split(r"^(?=\[(?:Error|Warn |Info )\])", text, flags=re.M)
-        for block in blocks:
+        for index, block in enumerate(blocks):
             if not block.startswith("[Error]") or "previous error" in block:
                 continue
             opaque_type = re.search(r"the type '([^'<]+)[^']*' because its definition is opaque", block)
@@ -1072,6 +1068,12 @@ class Diagnosis:
                 continue
             found = list(located(block))
             if not found:
+                # The location is in no function of the translation (a provided method, a
+                # macro): the next message names the function whose body failed.
+                after = blocks[index + 1] if index + 1 < len(blocks) else ""
+                named = re.search(r"^Name pattern: '(.+)'$", after, re.M)
+                if named and "could not compute" not in named.group(1):
+                    self.blame(simple_pattern(named.group(1)), "Aeneas failed in its body")
                 continue
             first, why = found[0]
             pattern = name_pattern(first["name"])
@@ -1153,55 +1155,83 @@ def opaque_functions(out, entry):
     return sorted(found)
 
 
-def init(root, out, metadata, selected, release):
-    """Write lawful.toml when there is none, then extract until Charon and Aeneas go through,
-    leaving opaque each function of the workspace they fail on."""
+def derived_key(root):
+    """What the derived options start over on: lawful.toml, Cargo.lock and the version of cargo
+    lawful. They keep up with changes of the sources, which only add options."""
+    digest = hashlib.sha256()
+    for path in (root / CONFIG, root / "Cargo.lock"):
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    digest.update(VERSION.encode())
+    return digest.hexdigest()
+
+
+def check_lean(root, out, cfg, entry):
+    """Build the extraction with Lean, without proofs: Lean rejecting it is a failure to repair
+    like one of Charon or Aeneas."""
+    (out / "empty").mkdir(exist_ok=True)
+    lean = project(root, out, cfg, [dict(entry, proofs=str(out / "empty"))])
+    progress = Progress("Checking")
+    try:
+        run(lean, "lake", "build", f"{entry['lib']}.Gen.Funs", progress=progress)
+    finally:
+        progress.clear()
+
+
+def derive_and_extract(root, out, cfg, package, entry):
+    """Extract, repairing each failure of Charon, Aeneas or Lean with a derived Charon option
+    (see Diagnosis), until Lean builds the extraction. The derived options are kept in
+    derived.json in the output directory for the next extraction."""
     global QUIET_FAILURES
-    path = root / CONFIG
-    if not path.exists():
-        path.write_text(skeleton(root, metadata, release or DEFAULT_RELEASE))
-        status("Created", f"{path}")
+    path = out / "derived.json"
+    key = derived_key(root)
+    saved = load(path) or {}
+    if saved.get("key") != key:
+        saved = dict(key=key, charon={})
+    options = saved["charon"].setdefault(entry["package"], [])
     QUIET_FAILURES = True
     try:
-        for round in range(1, ROUNDS + 1):
-            cfg = config(root)
+        for _ in range(ROUNDS):
             try:
-                pipeline("track-claims", root, out, cfg, selected, metadata)
-                pipeline("extract", root, out, cfg, selected, metadata)
+                generated = extract(root, out, cfg, package, entry, options)
+                check_lean(root, out, cfg, entry)
+                return generated
             except ValueError as error:
-                failure = error
+                failure, output = error, LAST_OUTPUT
+            given = cfg["charon"] + implied_opaque(cfg) + options
+            diagnosis = Diagnosis(out, entry, dict(cfg, charon=given))
+            if LEAN_ERROR.search(output):
+                diagnosis.lean(output)
             else:
-                break
-            entries = (load(out / "manifest.json") or {}).get("packages", {}).values()
-            repairs, stuck = [], []
-            output = LAST_OUTPUT
-            for entry in entries:
-                diagnosis = Diagnosis(out, entry, cfg)
-                if LEAN_ERROR.search(output):
-                    # Charon and Aeneas went through; Lean rejects the extraction.
-                    diagnosis.lean(output)
-                else:
-                    diagnosis.charon()
-                    diagnosis.aeneas()
-                repairs += [o for o in diagnosis.repairs if o not in repairs]
-                stuck += diagnosis.stuck
-            if not repairs:
-                for line in stuck:
+                diagnosis.charon()
+                diagnosis.aeneas()
+            if not diagnosis.repairs:
+                for line in diagnosis.stuck:
                     status("Unrepaired", line, "1;31")
-                show_failure(LAST_OUTPUT)
-                raise ValueError(f"init cannot repair the extraction: {failure}")
-            append_options(path, "charon", repairs,
-                           f"Added by cargo lawful init (round {round}): Charon, Aeneas or Lean failed on these.")
-            for option in repairs:
+                show_failure(output)
+                raise ValueError(f"{failure}, and no derived option repairs it")
+            options += list(diagnosis.repairs)
+            save(path, saved)
+            for option in diagnosis.repairs:
                 verb, _, item = option.partition("=")
                 status({"--hide-traits": "Hidden", "--include": "Included"}.get(verb, "Opaque"),
                        item, "1;33")
-        else:
-            raise ValueError(f"init did not repair the extraction in {ROUNDS} rounds")
+        raise ValueError(f"the extraction of {package['name']} still fails after {ROUNDS} "
+                         "rounds of derived options")
     finally:
         QUIET_FAILURES = False
-    entries = load(out / "manifest.json")["packages"].values()
-    for entry in entries:
+
+
+def init(root, out, metadata, selected):
+    """Write a lawful.toml with nothing to derive in it when there is none, extract, and list the
+    opaque functions: the candidates for -abstract-externals and --include."""
+    path = root / CONFIG
+    if not path.exists():
+        path.write_text(SKELETON)
+        status("Created", f"{path}")
+    cfg = resolve(root, metadata, config(root))
+    pipeline("track-claims", root, out, cfg, selected, metadata)
+    pipeline("extract", root, out, cfg, selected, metadata)
+    for entry in load(out / "manifest.json")["packages"].values():
         opaque = opaque_functions(out, entry)
         listing = out / f"opaque-{entry['package']}.txt"
         listing.write_text("".join(f"{p}\n" for p in opaque))
@@ -1289,7 +1319,7 @@ def pipeline(action, root, out, cfg, selected, metadata):
                 receipt["generated"][entry["package"]] = anneal_extract(out, cfg, entry, proofs_of(entry))
                 save(receipt_path, receipt)
                 continue
-            receipt["generated"][entry["package"]] = extract(
+            receipt["generated"][entry["package"]] = derive_and_extract(
                 root, out, cfg, by_name[entry["package"]], entry)
             save(receipt_path, receipt)
             if not proofs_of(entry).exists():
@@ -1326,7 +1356,6 @@ def main():
     parser.add_argument("--version", action="version", version=f"cargo lawful {VERSION}")
     parser.add_argument("action", choices=["init", "track-claims", "status", "extract", "prove",
                                            "check"])
-    parser.add_argument("--release", help="init: the release of a new lawful.toml")
     parser.add_argument("-p", "--package", action="append",
                         help="a workspace package (repeatable); default: the whole workspace")
     parser.add_argument("--output-dir", type=Path)
@@ -1339,7 +1368,7 @@ def main():
     metadata = json.loads(run(Path.cwd(), "cargo", "metadata", "--locked", "--no-deps",
                               "--format-version", "1", capture=True))
     root = Path(metadata["workspace_root"])
-    cfg = config(root) if args.action != "init" else None
+    cfg = resolve(root, metadata, config(root)) if args.action != "init" else None
     out = (args.output_dir or Path(metadata["target_directory"]) / "lawful").resolve()
     if root.is_relative_to(out) or BUNDLE.is_relative_to(out):
         raise ValueError("choose a dedicated output directory")
@@ -1352,7 +1381,7 @@ def main():
         LOG = out / "lawful.log"
         LOG.write_text("")
         if args.action == "init":
-            init(root, out, metadata, args.package, args.release)
+            init(root, out, metadata, args.package)
             status("Finished", f"init (log: {LOG})")
             return
         result = pipeline(args.action, root, out, cfg, args.package, metadata)

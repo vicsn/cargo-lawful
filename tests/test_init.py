@@ -1,10 +1,9 @@
-"""cargo lawful init's editing of lawful.toml and its options, without the tools."""
+"""What cargo lawful derives of lawful.toml, without the tools."""
 
 import importlib.machinery
 import importlib.util
 from pathlib import Path
 import tempfile
-import tomllib
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "cargo-lawful"
@@ -14,32 +13,20 @@ lawful = importlib.util.module_from_spec(spec)
 loader.exec_module(lawful)
 
 
-def appended(text, options):
-    with tempfile.TemporaryDirectory() as root:
-        path = Path(root) / "lawful.toml"
-        path.write_text(text)
-        lawful.append_options(path, "charon", options, "added")
-        return path.read_text()
+class Implied(unittest.TestCase):
+    def test_abstracted_is_opaque(self):
+        cfg = dict(aeneas=["-split-files", "-abstract-externals", "a::_::f", "-abstract-externals", "b::g"])
+        self.assertEqual(lawful.implied_opaque(cfg), ["--opaque=a::_::f", "--opaque=b::g"])
 
 
-class AppendOptions(unittest.TestCase):
-    def test_multiline_keeps_comments(self):
-        text = appended('charon = [\n  # why\n  "--include=a::*",\n]\n', ["--opaque=b::*"])
-        self.assertIn("# why", text)
-        self.assertEqual(tomllib.loads(text)["charon"], ["--include=a::*", "--opaque=b::*"])
-
-    def test_inline_without_trailing_comma(self):
-        text = appended('charon = ["--include=a::{impl x::T for y::S}"]\n[models]\n', ["--opaque=b"])
-        self.assertEqual(tomllib.loads(text)["charon"],
-                         ["--include=a::{impl x::T for y::S}", "--opaque=b"])
-
-    def test_empty(self):
-        self.assertEqual(tomllib.loads(appended("charon = []\n", ["x"]))["charon"], ["x"])
-
-    def test_missing_key_goes_before_tables(self):
-        text = appended('version = "1"\n\n[models]\ncrates = []\n', ["x"])
-        self.assertEqual(tomllib.loads(text)["charon"], ["x"])
-        self.assertEqual(tomllib.loads(text)["models"], {"crates": []})
+class Defaults(unittest.TestCase):
+    def test_minimal(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "lawful.toml").write_text(f'version = "{lawful.VERSION}"\n')
+            cfg = lawful.config(Path(root))
+        self.assertEqual(cfg["release"], lawful.DEFAULT_RELEASE)
+        self.assertIsNone(cfg["features"])
+        self.assertIsNone(cfg["models"])
 
 
 class Names(unittest.TestCase):
@@ -48,6 +35,9 @@ class Names(unittest.TestCase):
             dict(trait="parent::laws::LawfulToggle"), dict(trait="parent::LawfulOther"),
             dict(trait="child::LawfulLocal")])
         self.assertEqual(lawful.law_includes(entry), ["--include=parent::*", "--include=parent::laws::*"])
+
+    def test_simple_pattern(self):
+        self.assertEqual(lawful.simple_pattern("a::m::{a::m::T<&'0 S>, @S>}::f"), "a::m::_::f")
 
     def test_name_pattern(self):
         name = [{"Ident": ["krate", 0]}, {"Impl": {"Trait": 3}}, {"Ident": ["read", 0]}]

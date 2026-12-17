@@ -47,7 +47,7 @@ class Config(unittest.TestCase):
             configure('[models]\npath = "m"\nfeatures = []\n')
 
     def test_none(self):
-        self.assertEqual(configure("")["models"], {})
+        self.assertIsNone(configure("")["models"])
 
 
 if __name__ == "__main__":
