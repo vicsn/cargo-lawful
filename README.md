@@ -69,12 +69,12 @@ this precisely.
   had ([Assumptions](#assumptions)), and extracts with them. It lists the opaque functions of
   dependencies in `opaque-<package>.txt`. First it scaffolds the implementations: a `Lawful*`
   trait's base is its first supertrait that is not lawful (`Block` for `LawfulBlock`), and for
-  each non-generic type that implements the base of a trait of the selected packages or their
+  each type that implements the base of a trait of the selected packages or their
   dependencies but not the trait, it writes an implementation whose required methods are
   `todo!()`, so its laws cannot be proved until they are filled in. The template goes into a
   module `formal` beside the type when the type's crate depends on the trait's crate, and after
-  the trait otherwise. Traits without a base and generic implementations of a base are listed
-  for a human to implement.
+  the trait otherwise. A generic implementation keeps the generics and where clause of the
+  implementation of the base. Traits without a base are listed for a human to implement.
 * `track-claims` records, with private rustdoc JSON, every local, non-blanket implementation of a
   `Lawful*` trait in the selected packages and their [contracts](#contracts), in
   `manifest.json`. Packages without one are skipped.
