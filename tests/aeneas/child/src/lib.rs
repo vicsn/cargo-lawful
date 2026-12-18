@@ -2,6 +2,10 @@
 
 use parent::LawfulToggle;
 
+// The claims, compiled only for cargo lawful (which sets cfg(lawful)) and for tests.
+#[cfg(any(lawful, test))]
+pub mod formal;
+
 /// A switch that is on or off.
 #[derive(Clone, Copy)]
 pub struct Switch {

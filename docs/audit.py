@@ -48,7 +48,7 @@ def lane(y,h,label,sub):
 
 # column headers
 hy = 130
-for k,t in [("src","Rust sources"),("cfg","lawful.toml"),("cl","cargo lawful check"),("pr","target/lawful/proofs"),("res","Lean")]:
+for k,t in [("src","Rust sources"),("cfg","lawful.toml"),("cl","cargo lawful check"),("pr","--artifacts <dir>"),("res","Lean")]:
     text(cols[k][0],hy,t,10,C["muted"],"bold")
 
 def lane_content(y0, dep):
@@ -68,7 +68,7 @@ def lane_content(y0, dep):
     x,w = cols["pr"]
     f = box(x,y0+30,w,["Holds.lean","Contracts.lean","lawful_auto, or AI","no review"],"green")
     x,w = cols["res"]
-    g = box(x,y0+30,w,["#check_lawful","#check_contracts","exact statement,","std axioms only"],"green")
+    g = box(x,y0+30,w,["#check_lawful","#check_claims","exact statement,","std axioms only"],"green")
     text(x+10,y0+124,"Proved",11.5,C["green"],"bold")
     text(x+10,y0+139,"<trait> for <type>",9.5,C["muted"])
     mid = lambda bx: bx[1]+bx[3]/2

@@ -1,14 +1,17 @@
 """End-to-end tests of the Charon/Aeneas backend on a parent and a child library.
 
-The parent library (tests/aeneas/parent) states the law of `LawfulToggle`; the child library
-(tests/aeneas/child) implements it for `Switch`, and tests/aeneas/proofs proves it. Each test runs
-`cargo lawful check` on a copy of that workspace. They need the Charon and Aeneas release named in
+The parent library (tests/aeneas/parent) states the law of `LawfulToggle` and a claim in its
+module `formal::claims`; the child library (tests/aeneas/child) implements the law for `Switch`
+and states a claim about it, compiled only with `cfg(lawful)`. tests/aeneas/proofs, the
+directory of the proofs (--artifacts), proves them all. Each test runs `cargo lawful check` on a
+copy of that workspace. They need the Charon and Aeneas release named in
 tests/aeneas/lawful.toml and elan; Lake shares the checker's dependencies across runs.
 
 Run with: python3 -m unittest discover -s tests -v
 """
 
 import contextlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -33,9 +36,11 @@ def workspace_of(fixture):
         yield root
 
 
-def lawful(root, *args):
+def lawful(root, *args, artifacts=True):
+    """cargo lawful, with the proofs of the fixture, root/proofs, unless artifacts is false."""
     env = {**os.environ, "PATH": f"{CARGO_LAWFUL.parent}{os.pathsep}{os.environ['PATH']}"}
-    return subprocess.run(["cargo", "lawful", *args], cwd=root, env=env, text=True,
+    given = ["--artifacts", str(root / "proofs")] if artifacts else []
+    return subprocess.run(["cargo", "lawful", *args, *given], cwd=root, env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 
@@ -45,14 +50,47 @@ class AeneasBackend(unittest.TestCase):
             result = lawful(root, "check")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Proved LawfulToggle for child::Switch", result.stderr)
+            self.assertIn("Proved claim parent::formal::claims::flip_twice", result.stderr)
+            self.assertIn("Proved claim child::formal::claims::toggle_flips", result.stderr)
 
-    def test_discovers_only_the_child(self):
+    def test_discovers_the_implementation_and_the_claims(self):
         with workspace_of(FIXTURE) as root:
             result = lawful(root, "track-claims", "--json")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('"trait": "parent::LawfulToggle"', result.stdout)
-            self.assertIn('"implementation": "child::Switch"', result.stdout)
-            self.assertNotIn('"package": "parent"', result.stdout)
+            packages = {p["package"]: p for p in json.loads(result.stdout)["packages"]}
+            self.assertEqual(packages["parent"]["impls"], [])
+            self.assertEqual(packages["parent"]["claims"],
+                             [dict(module="parent::formal::claims", claims=["flip_twice"])])
+            [impl] = packages["child"]["impls"]
+            self.assertEqual((impl["trait"], impl["implementation"]),
+                             ("parent::LawfulToggle", "child::Switch"))
+            # The child's claims are compiled only with cfg(lawful), which cargo lawful sets.
+            self.assertEqual(packages["child"]["claims"],
+                             [dict(module="child::formal::claims", claims=["toggle_flips"])])
+
+    def test_claims_module_names_the_module_of_the_claims(self):
+        with workspace_of(FIXTURE) as root:
+            result = lawful(root, "track-claims", "--json", "--claims-module", "laws")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            packages = {p["package"]: p for p in json.loads(result.stdout)["packages"]}
+            self.assertNotIn("parent", packages)
+            self.assertEqual(packages["child"]["claims"], [])
+
+    def test_requires_the_directory_of_the_proofs(self):
+        with workspace_of(FIXTURE) as root:
+            result = lawful(root, "track-claims", artifacts=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--artifacts", result.stderr)
+
+    def test_lawful_toml_names_the_directory_of_the_proofs(self):
+        with workspace_of(FIXTURE) as root:
+            (root / "proofs").rename(root / "lean")
+            config = root / "lawful.toml"
+            config.write_text(config.read_text() + 'artifacts = "lean"\n')
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            result = lawful(root, "check", artifacts=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Proved claim child::formal::claims::toggle_flips", result.stderr)
 
     def test_rejects_a_child_that_breaks_the_law(self):
         with workspace_of(FIXTURE) as root:
@@ -67,16 +105,19 @@ class AeneasBackend(unittest.TestCase):
     def test_lawful_auto_proves_the_law_without_proofs(self):
         with workspace_of(FIXTURE) as root:
             shutil.rmtree(root / "proofs")
-            config = root / "lawful.toml"
-            config.write_text(config.read_text().split("[proofs]")[0])
             subprocess.run(["git", "add", "-A"], cwd=root, check=True)
             result = lawful(root, "check")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("0 open contracts", result.stderr)
-            self.assertIn("0 open goals", result.stderr)
+            self.assertNotIn("open goals in", result.stderr.replace("0 open goals in", ""))
             self.assertIn("Proved LawfulToggle for child::Switch", result.stderr)
-            proofs = root / "target/lawful/proofs/child"
+            self.assertIn("Proved claim child::formal::claims::toggle_flips", result.stderr)
+            self.assertIn("Proved claim parent::formal::claims::flip_twice", result.stderr)
+            self.assertIn("theorem flip_twice.holds : claim% flip_twice",
+                          (root / "proofs/Parent/Holds.lean").read_text())
+            proofs = root / "proofs/Child"
             self.assertIn("lawful_auto", (proofs / "Holds.lean").read_text())
+            self.assertIn("theorem toggle_flips.holds", (proofs / "Holds.lean").read_text())
             self.assertIn("@[step] theorem child.contract_toggle.spec", (proofs / "Contracts.lean").read_text())
 
     def test_rejects_a_false_contract(self):
@@ -87,6 +128,15 @@ class AeneasBackend(unittest.TestCase):
             result = lawful(root, "check")
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("Contracts.lean", result.stderr)
+
+    def test_rejects_a_false_claim(self):
+        with workspace_of(FIXTURE) as root:
+            source = root / "child/src/formal/claims.rs"
+            source.write_text(source.read_text().replace("s.toggle().on != s.on", "s.toggle().on == s.on"))
+            subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+            result = lawful(root, "check")
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("Failed claim child::formal::claims::toggle_flips", result.stderr)
 
 
 if __name__ == "__main__":

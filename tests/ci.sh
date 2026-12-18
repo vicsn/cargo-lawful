@@ -39,7 +39,7 @@ anneal)
   fi
   cargo anneal setup --clear-old </dev/null
   status=0
-  (cd tests/anneal && cargo lawful check --output-dir "$root/ci-out/anneal") || status=$?
+  (cd tests/anneal && cargo lawful check --output-dir "$root/ci-out/anneal" --artifacts proofs) || status=$?
   python3 -m unittest discover -s tests -p test_anneal.py -v
   exit "$status"
   ;;

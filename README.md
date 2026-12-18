@@ -1,8 +1,8 @@
 # cargo lawful
 
-A Cargo subcommand that finds every implementation of a `Lawful*` trait in a workspace, extracts
-the production crate to Lean with Charon and Aeneas, and checks a proof of every law of every
-implementation.
+A Cargo subcommand that finds every implementation of a `Lawful*` trait and every claim in a
+workspace, extracts the production crate to Lean with Charon and Aeneas, and checks a proof of
+every law of every implementation and of every claim.
 
 A lawful trait is a Rust trait whose name starts with `Lawful`. Its laws are its provided methods
 that return `bool` and that no other provided method calls: each returns `true` on every input
@@ -10,13 +10,24 @@ exactly when its property holds of the implementing type. An implementation supp
 methods and must not override a law. The trait may live in any crate, including a dependency;
 the implementations must be in the workspace.
 
+A claim is a function of a workspace package that returns `bool`, directly in a module whose path
+ends with `formal::claims` (`--claims-module` names another): it returns `true` on every input
+exactly when its property holds. Every function of such a module is a claim, so the module holds
+nothing else; what the claims are stated in goes in its submodules.
+
 ```sh
 chmod +x cargo-lawful
 export PATH="$PWD:$PATH"
 cd /path/to/workspace
-cargo lawful check            # the whole workspace
-cargo lawful check -p crate   # only the given packages (repeatable)
+cargo lawful check --artifacts ../proofs            # the whole workspace
+cargo lawful check -p crate --artifacts ../proofs   # only the given packages (repeatable)
 ```
+
+The directory of the proofs is required: `--artifacts`, or else `artifacts` in `lawful.toml`
+([Configuration](#configuration)). The workspace need not contain it. The proofs of a package
+are the Lean library `<artifacts>/<Lib>`, where `<Lib>` is the crate name in CamelCase, and its
+modules import the extraction as `<Lib>.Gen.Funs` and `<Lib>.Gen.Types`. `extract` writes a
+library there for a package that has none.
 
 ## What is trusted
 
@@ -59,9 +70,17 @@ standard axioms:
 
 The hypotheses take the abstracted functions of the assumptions too, which Aeneas passes as the
 fields of a structure `Externals`. They are stated as specs, so Aeneas's `step*` steps over the
-calls. `#check_contracts <crate>` checks a theorem `<contract>.holds` of `claim% <contract>` for
-every contract the same way. A `sorry` or an error fails the command. `Check.lean` states all
-this precisely.
+calls. `#check_claims <module>` fails unless every constant directly in the namespace of a module
+of claims is a claim with a theorem `<claim>.holds` stating exactly `claim% <claim>`:
+
+> For all arguments of the claim, if each function of every trait implementation among them
+> returns, the claim returns `ok true`.
+
+So a claim holds for every implementation of its traits whose functions return, and a loop in the
+claim itself (which Aeneas extracts to a function `<claim>_loop` beside it) fails the check: move
+it into a function of another module. `#check_contracts <crate>` checks a theorem
+`<contract>.holds` of `claim% <contract>` for every contract the same way. A `sorry` or an error
+fails the command. `Check.lean` states all this precisely.
 
 ## Commands
 
@@ -76,37 +95,49 @@ this precisely.
   the trait otherwise. A generic implementation keeps the generics and where clause of the
   implementation of the base. Traits without a base are listed for a human to implement.
 * `track-claims` records, with private rustdoc JSON, every local, non-blanket implementation of a
-  `Lawful*` trait in the selected packages and their [contracts](#contracts), in
-  `manifest.json`. Packages without one are skipped.
-* `extract` translates each such package with Charon, starting from its lawful implementations
-  and contracts and swapping in the [models](#models-of-dependencies), then with Aeneas into
-  `gen/<package>/`, repairing each failure with a [derived option](#what-cargo-lawful-derives)
-  until Lean builds the extraction. For a package without proofs, it writes `Holds.lean` and
-  `Contracts.lean` with one goal each, tried with [`lawful_auto`](#automation); it adds the
-  goals of new contracts to an existing `Contracts.lean`.
+  `Lawful*` trait in the selected packages, their claims and their [contracts](#contracts), in
+  `manifest.json`. Packages with neither an implementation nor a claim are skipped.
+* `extract` translates each such package with Charon, starting from its lawful implementations,
+  contracts and modules of claims and swapping in the [models](#models-of-dependencies), then
+  with Aeneas into `gen/<package>/`, repairing each failure with a
+  [derived option](#what-cargo-lawful-derives) until Lean builds the extraction. For a package
+  without proofs, it writes `Holds.lean` with one goal per law and claim and `Contracts.lean` with
+  one per contract, tried with [`lawful_auto`](#automation); it adds the goals of new contracts
+  to an existing `Contracts.lean`.
 * `prove` builds the proofs against the fresh extraction ([What Lean checks](#what-lean-checks)).
 * `status` reports whether the extraction and the proofs are current.
 * `check` runs `track-claims`, `extract` and `prove` in order and stops on the first
   failure.
 
-Each command accepts `--output-dir PATH` for a dedicated empty or previously initialized
-directory. The default is Cargo's target directory plus `lawful/`. Stderr shows a progress bar
-for each step on a terminal, then one line per implementation: `Proved <trait> for <type>`, or
-`Failed` when `#check_lawful` rejects it. The output of Cargo, Charon, Aeneas and Lake goes to
-`lawful.log` in the output directory; a failing step also prints its last lines or the Lean
-errors. `-v` shows all of it, and `--json` prints the result as JSON on stdout. When a
-package's proofs live in the repository, `extract` reports whether a committed `Gen/` beside
-them matches the fresh extraction.
+Each command requires the directory of the proofs, `--artifacts PATH` or `artifacts` of
+`lawful.toml`, and accepts
+`--output-dir PATH` for a dedicated empty or previously initialized directory for everything
+else. The default is Cargo's target directory plus `lawful/`. The extraction is written there
+only: it is derived, so a workspace does not commit it. `--claims-module PATH` (default
+`formal::claims`) names the modules of claims by the end of their path. Stderr shows a progress
+bar for each step on a terminal, then one line per implementation, `Proved <trait> for <type>`,
+and one per claim, `Proved claim <path>`, or `Failed` when the check rejects it. The output of
+Cargo, Charon, Aeneas and Lake goes to `lawful.log` in the output directory; a failing step also
+prints its last lines or the Lean errors. `-v` shows all of it, and `--json` prints the result
+as JSON on stdout.
+
+Every compilation of cargo lawful (rustdoc and Charon) sets `--cfg lawful`, so code needed only for
+the proofs, such as the modules of claims, can be compiled with `#[cfg(lawful)]`. Declare it to
+the `unexpected_cfgs` lint with `check-cfg = ["cfg(lawful)"]`. It also caps lints at warnings
+(`--cap-lints warn`), so that a workspace that denies warnings, such as code only the proofs use,
+still extracts.
 
 ## Configuration
 
 What cargo lawful can derive and what needs no review lives in its output directory
-(`target/lawful/`): `derived.json`, the extraction and the proofs. `lawful.toml` at the
+(`target/lawful/`): `derived.json` and the extraction. The proofs, which need no review either
+but are costly to write again, live in the directory of the proofs. `lawful.toml` at the
 workspace root holds the rest: the assumptions, which need an audit, and the includes, which
 depend on the proofs.
 
 ```toml
-version = "0.13.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.14.0"              # the version of cargo lawful (cargo lawful --version)
+artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
 ]
@@ -122,19 +153,23 @@ lean-models = "lean/models"     # a Lake package of Lean models (trusted)
 git = "https://github.com/vicsn/aeneas-models"
 rev = "55c9d999732a28f479573c937f88b3dacb965f74"
 crates = ["bytes"]
-[proofs]                        # proof directories in the repository; default <output>/proofs/<package>
-my-crate = "lean/proofs/MyCrate"
+[package.my-crate]              # for one package: options added to those above, and its features
+charon = ["--include=my_dep::parse"]
+aeneas = ["-abstract-externals", "my_dep::digest"]
+features = ["fuzzing"]
 ```
 
-The name of a proof directory is the name of its Lean library (by default the crate name in
-CamelCase). Its modules import the extraction as `<Lib>.Gen.Funs` and `<Lib>.Gen.Types`.
-`charon` may also hold `--start-from` of implementations of lawful traits in dependencies,
-which rustdoc of the workspace does not show (see [Future work](#future-work)).
+A table `[package.<name>]` keeps the includes and the assumptions of one package apart from
+those of the others: each extraction uses only its own (`init` writes the assumptions it derives
+to the workspace's `aeneas`). `charon` may also hold `--start-from` of implementations of lawful
+traits in dependencies, which rustdoc of the workspace does not show (see
+[Future work](#future-work)).
 
 ### What cargo lawful derives
 
 * `release`: the build this version of cargo lawful pins (`build-rust-models.local`).
-* `features`: the features named `formal` or `lawful` of the workspace's packages.
+* `features`: the features named `formal` or `lawful` of the workspace's packages, unless the
+  package's table names its own.
 * `[models]`: the models of [aeneas-models](https://github.com/vicsn/aeneas-models), at the
   commit this version pins, that cover every version of their crate the workspace locks.
 * The module of each lawful trait of another crate (`--include`), whose provided methods are the
@@ -269,25 +304,26 @@ switches that are on in a loop with an invariant, and `lawful_auto` proves its c
 A prompt for an agent working in the workspace:
 
 ~~~text
-Prove the laws of the Lawful* implementations of package <package> with cargo lawful. Read the
-README of cargo lawful, the laws and the code they call in Rust, and the extraction in
-target/lawful/gen/<package>.
+Prove the laws of the Lawful* implementations and the claims of package <package> with cargo
+lawful. Read the README of cargo lawful, the laws, the claims and the code they call in Rust, and
+the extraction in target/lawful/gen/<package>.
 
-Run cargo lawful check -p <package>. Without proofs, it writes Holds.lean and Contracts.lean in
-target/lawful/proofs/<package>, with lawful_auto where it closes a goal and skip elsewhere.
+Run cargo lawful check -p <package> --artifacts <dir>. Without proofs, it writes Holds.lean and
+Contracts.lean in <dir>/<Lib>, with lawful_auto where it closes a goal and skip elsewhere.
 Write the proofs there, in as many files as you like (library <Lib>). Iterate with cargo lawful
-prove -p <package>, or faster with lake env lean <Lib>/File.lean in target/lawful/lean, then copy
-the file back. Try lawful_auto on each lemma and have first; then step*, scalar_tac, simp only
+prove -p <package> --artifacts <dir>, or faster with lake env lean <Lib>/File.lean in
+target/lawful/lean, then copy the file back. Try lawful_auto on each lemma and have first; then step*, scalar_tac, simp only
 with narrow lemma lists and the .eq_1 unfolding of loop definitions. Name huge instance terms
 with abbrevs. Delegate hard independent lemmas with their statements fixed.
 
 You may change one thing: when a goal is stuck on an opaque constant (FunsExternal.lean,
 TypesExternal.lean) whose body the proof needs, add --include=<path> to charon in lawful.toml and
 run cargo lawful check again. Change nothing else: no Rust code, no law, no -abstract-externals,
-no models, no other option, no sorry, no axiom. If a law needs an opaque function to return and
-no include helps, stop and report the function.
+no models, no other option, no sorry, no axiom. If a law or claim needs an opaque function to
+return and no include helps, stop and report the function.
 
-Done when cargo lawful prove -p <package> reports Proved for every implementation. Report the
+Done when cargo lawful prove -p <package> --artifacts <dir> reports Proved for every
+implementation and claim. Report the
 includes you added and why, the lines of Lean, and what was hard.
 ~~~
 
@@ -306,13 +342,10 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.13.0"
+version = "0.14.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
-
-[proofs]
-my-crate = "proofs"
 ```
 
 Each law of each implementation is one Anneal unit: the law instantiated for the implementing type
@@ -320,10 +353,11 @@ Each law of each implementation is one Anneal unit: the law instantiated for the
 and does not diverge on every valid argument list, in the MIR profile the capture uses (v1 or
 v2), with the captured program (`Captured.lean`) and the claim to prove (`Expected.lean`)
 beside it in `<output>/gen/<package>/<Trait>-for-<Type>/<law>/`. It opens
-`<proofs>/<Trait>-for-<Type>/<law>/Proof.lean` for a law without a proof. A proof may import
+`<artifacts>/<Lib>/<Trait>-for-<Type>/<law>/Proof.lean` for a law without a proof. A proof may import
 only modules Anneal pins, such as `Anneal.MirWp`, and no `Init`.
 `prove` runs `cargo anneal verify` on each and keeps its receipt and artifacts in the output
-directory. The laws are the provided methods of the trait that return `bool`. Anneal checks only
+directory. The laws are the provided methods of the trait that return `bool`; Anneal checks
+no claims. Anneal checks only
 crates without dependencies on x86-64 Linux, within its supported subset of Rust, so the trait
 and its implementations must be in the same crate.
 
@@ -337,12 +371,13 @@ documented crate. Lake fetches the pinned Aeneas library and Mathlib once into
 
 ## Tests
 
-`tests/aeneas` is a workspace with a parent library, which states the law of `LawfulToggle`, and
-a child library, which implements it for `Switch` and states a contract of `toggle`, with the
-Lean proofs in `proofs/`. The tests
-run `cargo lawful` on copies of it: the law is proved, only the child is discovered, a child that
-breaks the law fails, a false contract fails, and without the proofs `lawful_auto` proves the
-contract and the law. `tests/anneal` is the same law with the parent and the child as two
+`tests/aeneas` is a workspace with a parent library, which states the law of `LawfulToggle` and a
+claim, and a child library, which implements the law for `Switch` and states a contract of
+`toggle` and a claim compiled only with `cfg(lawful)`, with the Lean proofs in `proofs/`. The
+tests run `cargo lawful` on copies of it: the law and the claims are proved, the implementation
+and the claims are discovered, `--claims-module` moves the claims, `--artifacts` is required, a
+child that breaks the law fails, a false contract or claim fails, and without the proofs
+`lawful_auto` proves the contracts, the law and the claims. `tests/anneal` is the same law with the parent and the child as two
 modules of one crate, for the Anneal backend; its tests are skipped without `cargo-anneal`.
 
 ```sh

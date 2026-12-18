@@ -1,3 +1,4 @@
+import LawfulCheck.Auto
 import LawfulCheck.Check
 import Child.Gen.Funs
 
@@ -16,3 +17,12 @@ theorem involutive.holds : lawful% child.Switch.Insts.ParentLawfulToggle involut
         toggle, same]
 
 end child.Switch.Insts.ParentLawfulToggle
+
+/-! The claim of `child::formal::claims`: toggling changes a switch. -/
+
+namespace child.formal.claims
+
+theorem toggle_flips.holds : claim% toggle_flips := by
+  lawful_auto
+
+end child.formal.claims

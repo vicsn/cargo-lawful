@@ -1,5 +1,7 @@
 //! A parent library that states a law for its children to meet.
 
+pub mod formal;
+
 /// A value with an involution: a toggle that, applied twice, gives back the value.
 ///
 /// The law is the provided method [`LawfulToggle::involutive`]. An implementation supplies

@@ -4,6 +4,7 @@ import LawfulCheck.Check
 import LawfulCheck.CheckTest
 import LawfulCheck.Contract
 import LawfulCheck.ContractTest
+import LawfulCheck.Coverage
 import LawfulCheck.Prelude
 import LawfulCheck.Result
 import LawfulCheck.Roster
@@ -18,6 +19,8 @@ import LawfulCheck.Slice
 - `CheckTest`: tests of `#check_claims`.
 - `Contract`: contracts, `#check_contracts` and `contract_spec%`. Checked.
 - `ContractTest`: tests of contracts.
+- `Coverage`: `#claim_coverage`, which lists the extracted functions each claim reaches, with
+  their source lines. It checks nothing.
 - `Prelude`: names the result monad of the pinned Aeneas build. Trusted; every extraction
   includes it.
 - `Result`: lemmas about programs that return. Checked.
