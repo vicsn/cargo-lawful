@@ -18,6 +18,10 @@ class Implied(unittest.TestCase):
         cfg = dict(aeneas=["-split-files", "-abstract-externals", "a::_::f", "-abstract-externals", "b::g"])
         self.assertEqual(lawful.implied_opaque(cfg), ["--opaque=a::_::f", "--opaque=b::g"])
 
+    def test_opaque_pattern_is_simple(self):
+        cfg = dict(aeneas=["-abstract-externals", "a::{impl a::X<@T> for a::Y<@T>}::f"])
+        self.assertEqual(lawful.implied_opaque(cfg), ["--opaque=a::_::f"])
+
 
 class Assumptions(unittest.TestCase):
     def test_without(self):
