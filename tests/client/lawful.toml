@@ -1,0 +1,12 @@
+# The version of cargo lawful this configuration is for.
+version = "0.14.2"
+# The vicsn/aeneas build whose Charon and Aeneas extract the crates.
+release = "build-20db1d0"
+charon = []
+aeneas = []
+
+# The app's proofs reuse the proof library of the kernel, a package outside this workspace
+# (tests/library/kernel): cargo lawful extracts the kernel with the options of the lawful.toml
+# of its repository (tests/library) and checks the proofs that lawful.toml's artifacts holds.
+[package.app]
+proofs-from = ["kernel"]

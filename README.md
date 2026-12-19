@@ -137,7 +137,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.14.1"              # the version of cargo lawful (cargo lawful --version)
+version = "0.14.2"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -179,7 +179,8 @@ proofs-from = ["kernel"]
 ```
 
 The kernel is then extracted on its own, from its own compilation, and Aeneas writes the Lean
-name of each of its items to `<output>/gen/kernel/translation.json` (`-emit-json`). The
+name of each of its items to `<output>/gen/kernel/translation.json` (`-emit-json`, which only
+the extraction of a proof library runs). The
 extraction of the protocol reads that manifest (`-external-names`) and imports
 `Kernel.Gen.Funs` in every generated file, so it calls `kernel.bump`, matches on
 `kernel.Side.Below` and so on instead of extracting them again: `<output>/gen/protocol` declares
@@ -209,8 +210,38 @@ with its parent clauses, constants and the kernel's `kernel.Machine.first.defaul
 provided method), and a call of the kernel's `twice<M: Machine>` is `kernel.twice` applied to
 that instance. `-emit-json` does not list the items of a trait, so cargo lawful adds them to the
 manifest (`trait_items`), from the library's translation and the fields of the Lean structure of
-each trait. The extraction of the protocol never repairs an item of the kernel's manifest by
+each trait. Charon translates a provided method in an implementation only where the crate uses
+it, so the protocol's extraction starts from each provided method that the kernel's structure
+has a field for. The extraction of the protocol never repairs an item of the kernel's manifest by
 hiding or leaving it opaque: it stops with the failure instead.
+
+#### Libraries outside the workspace
+
+`proofs-from` may also name a package outside the workspace, such as a kernel in another
+repository that the workspace depends on by Git or path:
+
+```toml
+[package.app]
+proofs-from = ["commonware-formal"]
+
+[library.commonware-formal]       # optional: where its proofs are, relative to this workspace
+artifacts = "vendor/proofs"
+```
+
+cargo lawful takes the library's source where Cargo resolves it (`cargo metadata`: the Git
+checkout, the path or the registry package), and its proofs from the repository's own
+`lawful.toml`, the nearest above the library's manifest: the library `<Lib>` of its
+`artifacts`, unless `[library.<name>] artifacts` names another directory. It extracts the
+library in this workspace, as Cargo compiles it here (`charon cargo -- -p <library>`, with the
+features this workspace's build enables), with the Charon and Aeneas options that the
+repository's `lawful.toml` gives it (its `charon` and `aeneas`, and those of its
+`[package.<library>]`, including `proofs-from`), and checks the repository's proofs against
+that extraction like those of the workspace: `Proved claim` lines for the library's claims mean
+the proofs hold of the code this workspace compiles. It neither scaffolds nor changes those
+proofs, and refuses a library whose `lawful.toml` names another `release`. The library's
+sources are inputs of the extraction, so a change of a path dependency extracts again. The
+trusted base is unchanged: the repository's `aeneas` assumptions (`-abstract-externals`) of
+the library become assumptions of this workspace's proofs and need the same audit as its own.
 
 The library extracts its items from its own compilation, where Charon reads the MIR of the crate
 it compiles. Code of another crate, which `--include` extracts, comes from the optimized MIR of
@@ -402,7 +433,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.14.1"
+version = "0.14.2"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
@@ -443,7 +474,10 @@ modules of one crate, for the Anneal backend; its tests are skipped without `car
 `kernel::bump`, and a protocol with `proofs-from = ["kernel"]`, whose claim is proved with that
 lemma; its tests check that the protocol's extraction names the kernel's definitions, that
 without `proofs-from` the two extractions clash, and that `proofs-from` needs a dependency with
-the same features.
+the same features. `tests/client` is a workspace whose app depends on that kernel by path, from
+outside the workspace: its tests check that the kernel's proofs, found through
+`tests/library/lawful.toml` or `[library.kernel]`, are checked and reused, and that a broken
+kernel proof fails the app.
 
 ```sh
 python3 -m unittest discover -s tests -v

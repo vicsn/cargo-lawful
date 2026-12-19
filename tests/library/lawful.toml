@@ -1,7 +1,9 @@
 # The version of cargo lawful this configuration is for.
-version = "0.14.1"
+version = "0.14.2"
 # The vicsn/aeneas build whose Charon and Aeneas extract the crates.
 release = "build-20db1d0"
+# The directory of the proofs, where the workspace of tests/client finds the kernel's.
+artifacts = "proofs"
 charon = []
 aeneas = []
 

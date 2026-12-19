@@ -24,20 +24,25 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.14.1"
+VERSION = "0.14.2"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
-        "lean-models", "package", "artifacts"}
+        "lean-models", "package", "artifacts", "library"}
 # What a table [package.<name>] may set for one package: options added to the workspace's,
 # features instead of the workspace's, and the packages whose proof libraries its proofs reuse.
 PACKAGE_KEYS = {"charon", "aeneas", "features", "proofs-from"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
+# What a table [library.<name>] may say of a proof library outside the workspace: the directory of
+# its proofs, instead of the artifacts of the lawful.toml of its repository.
+LIBRARY_KEYS = {"artifacts"}
 BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
-# -emit-json writes the manifest of the extraction (translation.json), the Lean names of the Rust
-# items, which the extractions of packages that reuse its proof library read (-external-names).
-AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec", "-filter-trait-methods",
-          "-emit-json"]
+AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec", "-filter-trait-methods"]
+# For a proof library: the manifest of the extraction (translation.json), the Lean names of the
+# Rust items, which the extractions of packages that reuse it read (-external-names). Only there,
+# as Aeneas's writer of the manifest fails on some items that it extracts (a private constant
+# whose initializer is a const block with a loop).
+EMIT_JSON = "-emit-json"
 PRELUDE = "LawfulCheck.Prelude"
 IGNORED = {".git", ".lake", "target", "__pycache__"}
 # The defaults of what lawful.toml leaves out: the build of vicsn/aeneas whose Charon has
@@ -174,6 +179,14 @@ def run(directory, *args, capture=False, check=True, progress=None, span=(0.0, 1
         if progress:
             progress.clear()
         show_failure(logged)
+    # Cargo cannot build a package outside the workspace on its own (-p <library>, for a proof
+    # library) that the workspace activates only through a feature or as a development dependency.
+    inactive = re.search(r'did not find features for \(PackageId \{ name: "([^"]+)"', logged or "")
+    if code and inactive:
+        raise ValueError(f"Cargo does not build {inactive.group(1)} in this workspace without "
+                         "features (an optional or a development dependency only): declare it "
+                         "under [target.'cfg(lawful)'.dependencies] of the package that reuses its "
+                         "proofs")
     if check and code:
         raise ValueError(f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''} failed "
                          f"with exit status {code}")
@@ -263,6 +276,11 @@ def config(root):
         if not all(isinstance(table.get(key, []), list)
                    and all(isinstance(a, str) for a in table.get(key, [])) for key in PACKAGE_KEYS):
             raise ValueError(f"{CONFIG}: the keys of [package.{name}] are lists of strings")
+    for name, table in cfg.setdefault("library", {}).items():
+        if not isinstance(table, dict) or set(table) - LIBRARY_KEYS \
+                or not all(isinstance(v, str) for v in table.values()):
+            raise ValueError(f"{CONFIG}: [library.{name}] may set only {sorted(LIBRARY_KEYS)}, "
+                             "as strings")
     models = cfg.setdefault("models", None)
     if models is None:
         return cfg
@@ -304,6 +322,11 @@ def resolve(root, metadata, cfg):
 def package_cfg(cfg, name):
     """The configuration of one package: the options of Charon and Aeneas of the workspace and of
     its table [package.<name>], and the features of that table or else of the workspace."""
+    if name in cfg.get("external", {}):
+        # A proof library outside the workspace takes the options of its own repository, and
+        # the features that the workspace's build enables (checked by check_library_features).
+        library = cfg["external"][name]
+        return dict(cfg, charon=library["charon"], aeneas=library["aeneas"], features=[])
     table = cfg["package"].get(name, {})
     return dict(cfg, charon=cfg["charon"] + table.get("charon", []),
                 aeneas=cfg["aeneas"] + table.get("aeneas", []),
@@ -311,7 +334,11 @@ def package_cfg(cfg, name):
 
 
 def proofs_from(cfg, name):
-    """The packages whose proof libraries the proofs of package name reuse (proofs-from)."""
+    """The packages whose proof libraries the proofs of package name reuse (proofs-from): of its
+    table in lawful.toml, or of the lawful.toml of its repository for a library outside the
+    workspace."""
+    if name in cfg.get("external", {}):
+        return cfg["external"][name]["proofs-from"]
     return cfg["package"].get(name, {}).get("proofs-from", [])
 
 
@@ -336,26 +363,93 @@ def with_libraries(cfg, names):
     return order
 
 
-def check_libraries(metadata, cfg):
-    """Each package of proofs-from is a library package of the workspace that the package reusing
-    its proofs depends on, directly or through other packages of the workspace: its items are
-    the ones the reusing package compiles against."""
+def library_crate(package):
+    """The package with the name of its library crate, or None when it has no library."""
+    lib = next((t for t in package["targets"] if {"lib", "rlib", "proc-macro"} & set(t["kind"])), None)
+    if not lib or "proc-macro" in lib["kind"]:
+        return None
+    return dict(package, crate=lib["name"].replace("-", "_"))
+
+
+def repository_config(manifest):
+    """The directory and the lawful.toml of the repository of a package outside the workspace:
+    the nearest directory above its manifest with a lawful.toml, or (None, {})."""
+    for directory in Path(manifest).resolve().parents:
+        if (directory / CONFIG).is_file():
+            return directory, tomllib.loads((directory / CONFIG).read_text())
+    return None, {}
+
+
+def external_libraries(root, metadata, cfg):
+    """The proof libraries that proofs-from names outside the workspace, each from the source
+    Cargo resolves for it (a Git checkout, a path or a registry), with the options of the
+    lawful.toml of its repository and the directory of its proofs: the artifacts of that
+    lawful.toml, or those of [library.<name>] in the workspace's."""
     ids = set(metadata["workspace_members"])
-    members = {p["name"]: p for p in metadata["packages"] if p["id"] in ids}
-    deps = {name: {d["name"] for d in p["dependencies"] if d["kind"] in (None, "normal")}
-            for name, p in members.items()}
+    members = {p["name"] for p in metadata["packages"] if p["id"] in ids}
+    found, full = {}, None
+    todo = [n for name in cfg["package"] for n in cfg["package"][name].get("proofs-from", [])]
+    while todo:
+        name = todo.pop()
+        if name in members or name in found:
+            continue
+        full = full or full_metadata(root)
+        candidates = [p for p in full["packages"] if p["name"] == name]
+        if len(candidates) != 1:
+            raise ValueError(f"{CONFIG}: proofs-from {name}: the workspace depends on "
+                             f"{len(candidates)} packages of that name")
+        package = library_crate(candidates[0])
+        if not package:
+            raise ValueError(f"{CONFIG}: proofs-from {name}, which has no library")
+        repository, theirs = repository_config(package["manifest_path"])
+        table = (theirs.get("package") or {}).get(name, {})
+        given = cfg["library"].get(name, {})
+        if "artifacts" in given:
+            proofs = (root / given["artifacts"]).resolve()
+        elif repository and isinstance(theirs.get("artifacts"), str):
+            proofs = (repository / theirs["artifacts"]).resolve()
+        else:
+            raise ValueError(f"{CONFIG}: where are the proofs of {name}? Its repository has no "
+                             f"{CONFIG} that names artifacts: set [library.{name}] artifacts")
+        proofs = proofs / camel(package["crate"])
+        if not proofs.is_dir():
+            raise ValueError(f"no proofs of {name} at {proofs}")
+        release = theirs.get("release", DEFAULT_RELEASE) if repository else cfg["release"]
+        if release != cfg["release"]:
+            raise ValueError(f"the proofs of {name} are for the release {release} of Charon and "
+                             f"Aeneas, this workspace uses {cfg['release']}")
+        found[name] = dict(package=package, proofs=str(proofs), repository=str(repository),
+                           charon=list(theirs.get("charon", [])) + list(table.get("charon", [])),
+                           aeneas=list(theirs.get("aeneas", [])) + list(table.get("aeneas", [])),
+                           **{"proofs-from": list(table.get("proofs-from", []))})
+        todo += found[name]["proofs-from"]
+    cfg["external"] = found
+    return full
+
+
+def check_libraries(root, metadata, cfg):
+    """Each package of proofs-from is a library package that the package reusing its proofs
+    depends on, directly or through other packages: its items are the ones the reusing package
+    compiles against. A package of the workspace, or one outside it (external_libraries)."""
+    full = external_libraries(root, metadata, cfg)
+    ids = set(metadata["workspace_members"])
+    members = {p["name"] for p in metadata["packages"] if p["id"] in ids}
+    deps = {}
+    for p in (full or metadata)["packages"]:
+        deps.setdefault(p["name"], set()).update(
+            d["name"] for d in p["dependencies"] if d["kind"] in (None, "normal"))
     for name in cfg["package"]:
         for library in proofs_from(cfg, name):
-            if name not in members or library not in members:
-                raise ValueError(f"{CONFIG}: [package.{name}] proofs-from {library}: both must be "
-                                 "packages of the workspace")
+            if name not in members:
+                raise ValueError(f"{CONFIG}: [package.{name}] proofs-from: {name} is not a package "
+                                 "of the workspace")
             reach, todo = set(), [name]
             while todo:
                 for d in deps.get(todo.pop(), ()):
-                    if d not in reach and d in members:
+                    if d not in reach:
                         reach.add(d)
                         todo.append(d)
-            if library not in reach:
+            if library not in reach or (library not in members and library not in cfg["external"]):
                 raise ValueError(f"{CONFIG}: [package.{name}] proofs-from {library}, which {name} "
                                  "does not depend on")
     with_libraries(cfg, list(cfg["package"]))
@@ -413,16 +507,18 @@ def camel(name):
     return "".join(part[:1].upper() + part[1:] for part in re.split(r"[_-]", name) if part)
 
 
-def packages(root, metadata, selected):
+def packages(root, metadata, selected, cfg=None):
+    """The library packages of the workspace, or those selected; with the proof libraries
+    outside the workspace when selected (cfg["external"])."""
     members = set(metadata["workspace_members"])
     found = {}
     for package in metadata["packages"]:
-        if package["id"] not in members:
-            continue
-        lib = next((t for t in package["targets"]
-                    if {"lib", "rlib", "proc-macro"} & set(t["kind"])), None)
-        if lib and "proc-macro" not in lib["kind"]:
-            found[package["name"]] = dict(package, crate=lib["name"].replace("-", "_"))
+        if package["id"] in members and (package := library_crate(package)):
+            found[package["name"]] = package
+    external = {n: e["package"] for n, e in ((cfg or {}).get("external") or {}).items()}
+    for name in selected or []:
+        if name in external:
+            found[name] = external[name]
     for name in selected or []:
         if name not in found:
             raise ValueError(f"{name} is not a library package of the workspace")
@@ -457,11 +553,14 @@ def document(root, out, cfg, chosen):
     # One run per set of features: Cargo ignores <package>/<feature> for a selected member of a
     # virtual workspace, so each run selects the packages that enable exactly the same features.
     # The lints of the documentation, which a workspace may deny, do not stop the discovery.
+    # A package outside the workspace is documented alone: selected with packages of the
+    # workspace that do not depend on it, Cargo may not activate it and panics.
     groups = {}
     for p in chosen:
         enabled = tuple(f for f in package_cfg(cfg, p["name"])["features"] if f in p["features"])
-        groups.setdefault(enabled, []).append(p)
-    for done, (enabled, group) in enumerate(groups.items()):
+        key = (enabled, p["name"] if p["name"] in cfg.get("external", {}) else None)
+        groups.setdefault(key, []).append(p)
+    for done, ((enabled, _), group) in enumerate(groups.items()):
         run(root, "cargo", "doc", "--locked", "--lib", "--no-deps",
             *[a for p in group for a in ("-p", p["name"])],
             *(["--features", ",".join(enabled)] if enabled else []), "--target-dir", out / "cargo",
@@ -688,11 +787,26 @@ def implied_opaque(cfg):
             if a == "-abstract-externals"]
 
 
-def charon_options(cfg, package, entry, models, derived):
+def library_defaults(out, entry):
+    """The provided methods of the traits of the proof libraries an entry reuses that their
+    extractions translated. The Lean structure of such a trait has a field for each, so every
+    implementation needs it, while Charon translates a provided method in an implementation only
+    when the crate uses it: starting from the method makes it used."""
+    found = set()
+    for library in entry.get("library_entries", []):
+        manifest = load(out / "gen" / library["package"] / "translation.json") or {}
+        found |= {f"{r['trait'].split('<')[0]}::{r['rust']}" for r in manifest.get("trait_items", [])
+                  if r.get("has_default")}
+    return sorted(found)
+
+
+def charon_options(cfg, package, entry, models, derived, out=None):
     """The options of Charon on a package, after --dest-file: start from its lawful
-    implementations, contracts and modules of claims, with the options of lawful.toml (cfg is
-    the package's, package_cfg) and the derived ones."""
+    implementations, contracts and modules of claims, and the provided methods of the traits of
+    the proof libraries it reuses, with the options of lawful.toml (cfg is the package's,
+    package_cfg) and the derived ones."""
     starts = sorted({f"--start-from={{impl {i['trait']} for _}}" for i in entry["impls"]})
+    starts += [f"--start-from={m}" for m in (library_defaults(out, entry) if out else [])]
     starts += [f"--start-from={c}" for c in entry.get("contracts", [])]
     starts += [f"--start-from={m['module']}" for m in entry.get("claims", [])]
     return [*starts, *law_includes(entry), *implied_opaque(cfg), *models, *cfg["charon"],
@@ -824,7 +938,7 @@ def extract(root, out, cfg, package, entry, derived=()):
     try:
         llbc = stage / f"{package['crate']}.llbc"
         code = run(root, charon, "cargo", "--preset=aeneas", "--dest-file", llbc,
-                   *charon_options(cfg, package, entry, models, derived),
+                   *charon_options(cfg, package, entry, models, derived, out),
                    CARGO_TARGET_DIR=out / "cache/charon", RUSTFLAGS=charon_rustflags(),
                    check=False,
                    progress=progress, span=(0.0, 0.7))
@@ -837,7 +951,8 @@ def extract(root, out, cfg, package, entry, derived=()):
             raise ValueError(f"Charon failed on {package['name']} (exit {code})")
         # Aeneas still writes the files when it fails to translate a body, which it replaces
         # with sorry: install them and report the failure, so that it stays visible.
-        code = run(root, aeneas, *AENEAS, *library_options(out, entry), *cfg["aeneas"], "-dest", stage,
+        code = run(root, aeneas, *AENEAS, *([EMIT_JSON] if entry.get("library") else []),
+                   *library_options(out, entry), *cfg["aeneas"], "-dest", stage,
                      "-subdir", f"{lib}/Gen", llbc, check=False,
                      progress=progress, span=(0.7, 1.0))
         (out / "aeneas.log").write_text(LAST_OUTPUT)
@@ -1682,8 +1797,9 @@ def derived_key(root, cfg):
     which only add options, and of -abstract-externals, which only leave opaque what is."""
     tables = {n: {k: t[k] for k in ("charon", "features", "proofs-from") if k in t}
               for n, t in cfg["package"].items()}
+    external = {n: e["charon"] for n, e in sorted(cfg.get("external", {}).items())}
     digest = hashlib.sha256(json.dumps([cfg["charon"], cfg["release"], cfg["features"],
-                                        cfg["models"], tables, VERSION]).encode())
+                                        cfg["models"], tables, external, VERSION]).encode())
     digest.update(hashlib.sha256((root / "Cargo.lock").read_bytes()).digest())
     return digest.hexdigest()
 
@@ -1783,7 +1899,7 @@ def derive_assumptions(root, out, cfg, package, entry):
         llbc = out / f"{package['crate']}.mono{step}.llbc"
         # The preset of Aeneas shares tuple declarations, which --monomorphize cannot.
         run(root, charon, "cargo", "--monomorphize", *extra, "--dest-file", llbc,
-            *charon_options(cfg, package, entry, models, derived),
+            *charon_options(cfg, package, entry, models, derived, out),
             CARGO_TARGET_DIR=out / "cache/charon", RUSTFLAGS=charon_rustflags(),
             progress=progress,
             span=(step / 2, (step + 1) / 2))
@@ -2213,8 +2329,10 @@ def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE):
     pipeline("extract", root, out, bare, selected, metadata, artifacts)
     manifest = load(out / "manifest.json")["packages"]
     attach_libraries(list(manifest.values()))
-    by_name = {p["name"]: p for p in packages(root, metadata, list(manifest))}
-    patterns = sorted({p for name, entry in manifest.items()
+    # The assumptions of a proof library outside the workspace are its repository's.
+    own = {name: entry for name, entry in manifest.items() if not entry.get("external")}
+    by_name = {p["name"]: p for p in packages(root, metadata, list(own))}
+    patterns = sorted({p for name, entry in own.items()
                        for p in derive_assumptions(root, out, bare, by_name[name], entry)})
     before = set(re.findall(r"^\s*\"-abstract-externals\", \"([^\"]+)\"", path.read_text(), re.M))
     write_assumptions(path, cfg, patterns)
@@ -2248,12 +2366,17 @@ def attach_libraries(entries):
 def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_module=CLAIMS_MODULE):
     """Run action on the selected packages. The proofs of a package are the Lean library
     <artifacts>/<Lib>, which is not an input of the extraction."""
+    check_libraries(root, metadata, cfg)
+    # The sources of the proof libraries outside the workspace are inputs too.
     inputs = dict(source=fingerprint(root, sources(root, out, artifacts)),
-                  bundle=fingerprint(BUNDLE, files(BUNDLE)), models=model_inputs(root, cfg))
-    check_libraries(metadata, cfg)
+                  bundle=fingerprint(BUNDLE, files(BUNDLE)), models=model_inputs(root, cfg),
+                  libraries={n: fingerprint(Path(e["package"]["manifest_path"]).parent,
+                                            files(Path(e["package"]["manifest_path"]).parent))
+                             for n, e in sorted(cfg["external"].items())})
     # A package comes with the packages whose proof libraries it reuses, extracted and proved
     # before it.
-    chosen = packages(root, metadata, with_libraries(cfg, selected) if selected else None)
+    every = [p["name"] for p in packages(root, metadata, None)]
+    chosen = packages(root, metadata, with_libraries(cfg, selected or every), cfg)
     order = with_libraries(cfg, [p["name"] for p in chosen])
     chosen.sort(key=lambda p: order.index(p["name"]))
     libraries = {d for p in chosen for d in proofs_from(cfg, p["name"])}
@@ -2274,7 +2397,9 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
                 package=package["name"], crate=package["crate"],
                 manifest=package["manifest_path"], lib=camel(package["crate"]),
                 impls=impls, contracts=contract_paths(out, package), claims=claims,
-                libraries=with_libraries(cfg, [package["name"]])[:-1])
+                libraries=with_libraries(cfg, [package["name"]])[:-1],
+                library=package["name"] in libraries,
+                external=package["name"] in cfg["external"])
         if not entries:
             raise ValueError("found no implementation of a Lawful trait and no claim "
                              f"(functions returning bool in a module {claims_module})")
@@ -2290,8 +2415,10 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
     if any(n not in manifest["packages"] for n in (selected or []) + sorted(libraries)):
         raise ValueError("a selected package has no tracked lawful implementation or claim: "
                          "rerun track-claims")
+    # The proofs of a library outside the workspace are in its repository.
     entries = attach_libraries([dict(manifest["packages"][n],
-                                     proofs=str(artifacts / manifest["packages"][n]["lib"]))
+                                     proofs=cfg["external"][n]["proofs"] if n in cfg["external"]
+                                     else str(artifacts / manifest["packages"][n]["lib"]))
                                 for n in names])
     by_name = {p["name"]: p for p in chosen}
     receipt_path, report_path = out / "extraction.json", out / "report.json"
@@ -2341,6 +2468,10 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
             receipt["generated"][entry["package"]] = derive_and_extract(
                 root, out, cfg, by_name[entry["package"]], entry)
             save(receipt_path, receipt)
+            # The proofs of a library outside the workspace are its repository's, which cargo
+            # lawful neither scaffolds nor changes.
+            if entry.get("external"):
+                continue
             fresh, trial = not proofs_of(entry).exists(), None
             if entry.get("contracts"):
                 trial = scaffold_contracts(root, out, cfg, entry)
