@@ -1,0 +1,11 @@
+# The version of cargo lawful this configuration is for.
+version = "0.14.1"
+# The vicsn/aeneas build whose Charon and Aeneas extract the crates.
+release = "build-20db1d0"
+charon = []
+aeneas = []
+
+# The protocol's proofs reuse the kernel's extraction and its proved lemmas: the protocol's
+# extraction names the kernel's Lean definitions instead of extracting them again.
+[package.protocol]
+proofs-from = ["kernel"]

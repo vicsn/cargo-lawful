@@ -38,7 +38,8 @@ Only the colored inputs are trusted:
 * **Once, for everyone:** the compiler, Charon, Aeneas, Lean, the statements of the checker
   (`lean/LawfulCheck/Check.lean` and `Prelude.lean`), and the models: Aeneas's library for the
   standard library, and [models of dependencies](#models-of-dependencies). Each is pinned, so a
-  new pin or a new model needs a new audit.
+  new pin or a new model needs a new audit. A [proof library](#proof-libraries) of another
+  package adds nothing: it is that package's extraction and checked proofs.
 * **By the library:** its laws, and the assumptions of its own implementations. Its clients reuse
   them.
 * **By the client:** its implementations (what they override is part of the laws' statement) and
@@ -136,7 +137,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.14.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.14.1"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -157,13 +158,72 @@ crates = ["bytes"]
 charon = ["--include=my_dep::parse"]
 aeneas = ["-abstract-externals", "my_dep::digest"]
 features = ["fuzzing"]
+proofs-from = ["my-kernel"]     # workspace packages whose proof libraries it reuses
 ```
 
 A table `[package.<name>]` keeps the includes and the assumptions of one package apart from
 those of the others: each extraction uses only its own (`init` writes the assumptions it derives
 to the workspace's `aeneas`). `charon` may also hold `--start-from` of implementations of lawful
 traits in dependencies, which rustdoc of the workspace does not show (see
-[Future work](#future-work)).
+[Future work](#future-work)). `proofs-from` names the [proof libraries](#proof-libraries) the
+package's proofs reuse.
+
+### Proof libraries
+
+A package can build on the extraction and the proved lemmas of another package of the workspace
+that it depends on, such as a protocol on a kernel of formal models that several protocols share:
+
+```toml
+[package.protocol]
+proofs-from = ["kernel"]
+```
+
+The kernel is then extracted on its own, from its own compilation, and Aeneas writes the Lean
+name of each of its items to `<output>/gen/kernel/translation.json` (`-emit-json`). The
+extraction of the protocol reads that manifest (`-external-names`) and imports
+`Kernel.Gen.Funs` in every generated file, so it calls `kernel.bump`, matches on
+`kernel.Side.Below` and so on instead of extracting them again: `<output>/gen/protocol` declares
+none of the kernel's items. The proofs of the protocol may import the kernel's library,
+`import Kernel.Bump` for one module or `import Kernel` for all of it, and apply its lemmas, which
+are about the very definitions the protocol calls. Without `proofs-from`, the protocol extracts
+its own copy of what it uses of the kernel, under the same Lean names, which clash with the
+kernel's library.
+
+Selecting the protocol (`-p protocol`) selects the kernel too: it is extracted first and its
+proofs are checked with the protocol's, so a lemma the protocol uses is proved. A package of
+`proofs-from` is extracted even without laws or claims, from the items that the `--start-from`
+options of its `charon` name, or else from all of its items. A library may reuse libraries
+itself; the package reusing it reads all their manifests.
+
+This trusts nothing new. The manifest is written by Aeneas from the same translation as the
+library's Lean, and Lean checks every use: a name that does not exist or a definition whose type
+differs fails the build. One condition is checked rather than trusted: the library's extraction
+compiles the code the reusing package compiles. Both set `--cfg lawful`, and `extract` stops
+unless Cargo enables the same features of the library in the build of the reusing package
+(`cargo tree`) as in the library's own extraction (its `features`), not counting `default`
+unless the library's code tests `feature = "default"` itself.
+
+The same holds of the library's traits and generic functions: an implementation of a trait of
+the kernel in the protocol is an instance of the kernel's structure (`kernel.Machine Halt`,
+with its parent clauses, constants and the kernel's `kernel.Machine.first.default` for a
+provided method), and a call of the kernel's `twice<M: Machine>` is `kernel.twice` applied to
+that instance. `-emit-json` does not list the items of a trait, so cargo lawful adds them to the
+manifest (`trait_items`), from the library's translation and the fields of the Lean structure of
+each trait. The extraction of the protocol never repairs an item of the kernel's manifest by
+hiding or leaving it opaque: it stops with the failure instead.
+
+The library extracts its items from its own compilation, where Charon reads the MIR of the crate
+it compiles. Code of another crate, which `--include` extracts, comes from the optimized MIR of
+its metadata, on which Aeneas can fail where the crate itself extracts (`There should be no
+bottoms in the value`). The reusing package needs only the signatures of the library's
+functions and the declarations of its types, so the library's bodies are never extracted from
+its metadata.
+
+A function of the library that the reusing package calls must not be one of the library's
+`-abstract-externals`, which take the library's structure `Externals` as an argument that the
+reusing package does not pass; Lean rejects such a call. Items of the library outside its
+extraction, such as a function its claims do not reach, are extracted by the reusing package as
+before, from the library's metadata, and declared under their own names.
 
 ### What cargo lawful derives
 
@@ -342,7 +402,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.14.0"
+version = "0.14.1"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
@@ -379,6 +439,11 @@ and the claims are discovered, `--claims-module` moves the claims, `--artifacts`
 child that breaks the law fails, a false contract or claim fails, and without the proofs
 `lawful_auto` proves the contracts, the law and the claims. `tests/anneal` is the same law with the parent and the child as two
 modules of one crate, for the Anneal backend; its tests are skipped without `cargo-anneal`.
+`tests/library` is a workspace with a kernel, whose proof library proves a lemma about
+`kernel::bump`, and a protocol with `proofs-from = ["kernel"]`, whose claim is proved with that
+lemma; its tests check that the protocol's extraction names the kernel's definitions, that
+without `proofs-from` the two extractions clash, and that `proofs-from` needs a dependency with
+the same features.
 
 ```sh
 python3 -m unittest discover -s tests -v

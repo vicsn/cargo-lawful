@@ -24,18 +24,21 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.14.0"
+VERSION = "0.14.1"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts"}
-# What a table [package.<name>] may set for one package: options added to the workspace's, and
-# features instead of the workspace's.
-PACKAGE_KEYS = {"charon", "aeneas", "features"}
+# What a table [package.<name>] may set for one package: options added to the workspace's,
+# features instead of the workspace's, and the packages whose proof libraries its proofs reuse.
+PACKAGE_KEYS = {"charon", "aeneas", "features", "proofs-from"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
 BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
-AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
-          "-extra-includes", "LawfulCheck.Prelude", "-filter-trait-methods"]
+# -emit-json writes the manifest of the extraction (translation.json), the Lean names of the Rust
+# items, which the extractions of packages that reuse its proof library read (-external-names).
+AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec", "-filter-trait-methods",
+          "-emit-json"]
+PRELUDE = "LawfulCheck.Prelude"
 IGNORED = {".git", ".lake", "target", "__pycache__"}
 # The defaults of what lawful.toml leaves out: the build of vicsn/aeneas whose Charon has
 # --models, the commit of aeneas-models and the crates it models there, and the features that
@@ -257,7 +260,8 @@ def config(root):
     for name, table in tables.items():
         if not isinstance(table, dict) or set(table) - PACKAGE_KEYS:
             raise ValueError(f"{CONFIG}: [package.{name}] may set only {sorted(PACKAGE_KEYS)}")
-        if not all(isinstance(a, str) for key in PACKAGE_KEYS for a in table.get(key, [])):
+        if not all(isinstance(table.get(key, []), list)
+                   and all(isinstance(a, str) for a in table.get(key, [])) for key in PACKAGE_KEYS):
             raise ValueError(f"{CONFIG}: the keys of [package.{name}] are lists of strings")
     models = cfg.setdefault("models", None)
     if models is None:
@@ -304,6 +308,94 @@ def package_cfg(cfg, name):
     return dict(cfg, charon=cfg["charon"] + table.get("charon", []),
                 aeneas=cfg["aeneas"] + table.get("aeneas", []),
                 features=table.get("features", cfg["features"]))
+
+
+def proofs_from(cfg, name):
+    """The packages whose proof libraries the proofs of package name reuse (proofs-from)."""
+    return cfg["package"].get(name, {}).get("proofs-from", [])
+
+
+def with_libraries(cfg, names):
+    """names and, transitively, the packages of the proof libraries they reuse, each after the
+    packages whose libraries it reuses."""
+    order, state = [], {}
+
+    def visit(name, path):
+        if state.get(name) == "done":
+            return
+        if state.get(name) == "visiting":
+            raise ValueError(f"{CONFIG}: proofs-from forms a cycle: {' -> '.join(path + [name])}")
+        state[name] = "visiting"
+        for library in proofs_from(cfg, name):
+            visit(library, path + [name])
+        state[name] = "done"
+        order.append(name)
+
+    for name in names:
+        visit(name, [])
+    return order
+
+
+def check_libraries(metadata, cfg):
+    """Each package of proofs-from is a library package of the workspace that the package reusing
+    its proofs depends on, directly or through other packages of the workspace: its items are
+    the ones the reusing package compiles against."""
+    ids = set(metadata["workspace_members"])
+    members = {p["name"]: p for p in metadata["packages"] if p["id"] in ids}
+    deps = {name: {d["name"] for d in p["dependencies"] if d["kind"] in (None, "normal")}
+            for name, p in members.items()}
+    for name in cfg["package"]:
+        for library in proofs_from(cfg, name):
+            if name not in members or library not in members:
+                raise ValueError(f"{CONFIG}: [package.{name}] proofs-from {library}: both must be "
+                                 "packages of the workspace")
+            reach, todo = set(), [name]
+            while todo:
+                for d in deps.get(todo.pop(), ()):
+                    if d not in reach and d in members:
+                        reach.add(d)
+                        todo.append(d)
+            if library not in reach:
+                raise ValueError(f"{CONFIG}: [package.{name}] proofs-from {library}, which {name} "
+                                 "does not depend on")
+    with_libraries(cfg, list(cfg["package"]))
+    if cfg["backend"] != "aeneas" and any(proofs_from(cfg, n) for n in cfg["package"]):
+        raise ValueError(f"{CONFIG}: proofs-from needs the Aeneas backend")
+
+
+def check_library_features(root, cfg, package, library):
+    """The features of library in the build of package are those of library's own extraction, so
+    that its Lean definitions extract the code package compiles against. A library without
+    features cannot differ."""
+    if not library["features"]:
+        return
+
+    def enabled(name, selection):
+        listing = run(root, "cargo", "tree", "--locked", "-p", name, *selection, "-e", "normal",
+                      "--prefix", "none", "--format", "{p}|{f}", capture=True,
+                      RUSTFLAGS=charon_rustflags())
+        found = set()
+        for line in listing.splitlines():
+            head, _, tail = line.partition("|")
+            if head.split(" ")[:2] == [library["name"], f"v{library['version']}"]:
+                found.add(tuple(sorted(f for f in tail.removesuffix(" (*)").split(",") if f)))
+        return found
+
+    # The feature default only enables others, unless the code tests it itself.
+    source = Path(library["manifest_path"]).parent
+    if not any(re.search(r'feature\s*=\s*"default"', p.read_text(errors="ignore"))
+               for p in source.rglob("*.rs") if "target" not in p.relative_to(source).parts):
+        def enabled_of(found):
+            return {tuple(f for f in fs if f != "default") for fs in found}
+    else:
+        def enabled_of(found):
+            return found
+    own = enabled_of(enabled(library["name"], features(package_cfg(cfg, library["name"]), library)))
+    used = enabled_of(enabled(package["name"], features(package_cfg(cfg, package["name"]), package)))
+    if own != used:
+        raise ValueError(f"{package['name']} compiles {library['name']} with the features "
+                         f"{sorted(used)}, its extraction with {sorted(own)}: set the features of "
+                         f"[package.{library['name']}] to match")
 
 
 def rustflags(variable):
@@ -607,6 +699,117 @@ def charon_options(cfg, package, entry, models, derived):
             *derived, "--", "--locked", "--lib", "-p", package["name"], *features(cfg, package)]
 
 
+# The kinds of items of the manifest of an extraction (translation.json).
+MANIFEST_KINDS = ("functions", "types", "globals", "trait_decls", "trait_impls")
+
+
+def structure_fields(lean, rust_name):
+    """The fields of the Lean structure that Aeneas wrote for the trait declaration rust_name, or
+    None when the text has none."""
+    at = lean.find(f"Trait declaration: [{rust_name}]")
+    if at < 0:
+        return None
+    lines = lean[at:].splitlines()
+    start = next((i for i, l in enumerate(lines) if l.startswith("structure ")), None)
+    if start is None:
+        return None
+    fields = []
+    for line in lines[start + 1:]:
+        if not line.startswith(" "):
+            break
+        if (field := re.match(r"  (\S+) : ", line)) and not line.startswith("   "):
+            fields.append(field.group(1))
+    return fields
+
+
+def trait_items(llbc, lean, manifest):
+    """The rows of trait_items of the manifest of an extraction: the parent clauses, constants,
+    types and methods of each trait declaration, under the names of the fields of its Lean
+    structure. Aeneas's -emit-json does not write them, and a reusing extraction that lacks them
+    knows no method of the trait, so that its implementations of the trait come out empty. A
+    trait whose fields cannot all be told apart gets none."""
+    decls = json.loads(llbc.read_bytes())["translated"]["trait_decls"]
+    rows = []
+    for row in manifest.get("trait_decls", []):
+        decl = decls[row["def_id"]] if row["def_id"] < len(decls) else None
+        fields = structure_fields(lean, row["rust_name"])
+        if not decl or fields is None:
+            continue
+
+        def field(name):
+            return next((f for f in fields if f in (name, f"«{name}»")), None)
+
+        def names(items):
+            return [n for i in items if i and (n := i.get("name") or (i.get("skip_binder") or {}).get("name"))]
+
+        found, used = [], set()
+        for kind, items in (("const", names(decl["consts"])), ("type", names(decl["types"]))):
+            for name in items:
+                if (f := field(name)):
+                    found.append(dict(kind=kind, rust=name, extract=f))
+                    used.add(f)
+        # Charon leaves null the items it does not translate.
+        for method in filter(None, decl["methods"]):
+            body = method.get("skip_binder") or method
+            if (f := field(body["name"])):
+                found.append(dict(kind="method", rust=body["name"], extract=f,
+                                  has_default=body.get("default") is not None))
+                used.add(f)
+        parents = [f for f in fields if f not in used]
+        if len(parents) != len(decl.get("implied_clauses", [])) \
+                or not all(f.endswith("Inst") for f in parents):
+            continue
+        found += [dict(kind="parent_clause", pos=i, extract=f) for i, f in enumerate(parents)]
+        rows += [dict(trait=row["rust_pattern"], **item) for item in found]
+    return rows
+
+
+def library_options(out, entry):
+    """The options of Aeneas that make an extraction name the Lean definitions of the proof
+    libraries it reuses instead of extracting them again: their manifests, which Aeneas wrote
+    with them, as -external-names, and their extractions as imports of every generated file.
+    The manifests of the libraries are merged into one, without the items that two of them name
+    alike, as Aeneas refuses an item named twice."""
+    libraries = entry.get("library_entries", [])
+    options = ["-extra-includes", ",".join([PRELUDE] + [f"{d['lib']}.Gen.Funs" for d in libraries])]
+    if not libraries:
+        return options
+    merged, seen = {}, {}
+    for library in libraries:
+        path = out / "gen" / library["package"] / "translation.json"
+        if not path.exists():
+            raise ValueError(f"no extraction of {library['package']}, whose proof library "
+                             f"{entry['package']} reuses: extract it first")
+        data = json.loads(path.read_text())
+        if not merged:
+            merged = {k: v for k, v in data.items()
+                      if k not in MANIFEST_KINDS and k != "trait_items"}
+        for kind in MANIFEST_KINDS:
+            for row in data.get(kind, []):
+                # Aeneas skips the rows of the loops of a function, which it names after it.
+                if "loop" in row:
+                    continue
+                key = (kind, row.get("rust_pattern"))
+                if key in seen and seen[key] != row["lean_name"]:
+                    raise ValueError(f"the proof libraries of {entry['package']} name "
+                                     f"{key[1]} both {seen[key]} and {row['lean_name']}")
+                if key not in seen:
+                    seen[key] = row["lean_name"]
+                    merged.setdefault(kind, []).append(row)
+        traits = {r.get("rust_pattern") for r in merged.get("trait_decls", [])}
+        for row in data.get("trait_items", []):
+            if row["trait"] in traits and row not in merged.setdefault("trait_items", []):
+                merged["trait_items"].append(row)
+    # Aeneas names the default of a method of a trait itself, from its row of trait_items.
+    defaults = {f"{r['trait']}::{r['rust']}" for r in merged.get("trait_items", [])
+                if r.get("has_default")}
+    merged["functions"] = [r for r in merged.get("functions", [])
+                           if r.get("rust_pattern") not in defaults]
+    path = out / "names" / f"{entry['package']}.json"
+    save(path, merged)
+    return options + ["-external-names", path]
+
+
 def extract(root, out, cfg, package, entry, derived=()):
     """Charon and Aeneas on the production crate, starting from its lawful implementations, with
     the options of lawful.toml and the derived ones."""
@@ -634,17 +837,28 @@ def extract(root, out, cfg, package, entry, derived=()):
             raise ValueError(f"Charon failed on {package['name']} (exit {code})")
         # Aeneas still writes the files when it fails to translate a body, which it replaces
         # with sorry: install them and report the failure, so that it stays visible.
-        code = run(root, aeneas, *AENEAS, *cfg["aeneas"], "-dest", stage,
+        code = run(root, aeneas, *AENEAS, *library_options(out, entry), *cfg["aeneas"], "-dest", stage,
                      "-subdir", f"{lib}/Gen", llbc, check=False,
                      progress=progress, span=(0.7, 1.0))
         (out / "aeneas.log").write_text(LAST_OUTPUT)
         generated = stage / lib / "Gen"
+        if not (generated / "Funs.lean").exists():
+            progress.clear()
+            raise ValueError(f"Aeneas failed on {package['name']} (exit {code}) and wrote no "
+                             "extraction")
         target = out / "gen" / package["name"]
         if target.exists():
             shutil.rmtree(target)
         target.mkdir(parents=True)
         for name in ("Types", "Funs"):
             shutil.copyfile(generated / f"{name}.lean", target / f"{name}.lean")
+        # The Lean names of the Rust items, for the packages that reuse this proof library, with
+        # the items of its traits.
+        if (stage / "translation.json").exists():
+            manifest = json.loads((stage / "translation.json").read_text())
+            manifest["trait_items"] = trait_items(llbc, (generated / "Types.lean").read_text(),
+                                                  manifest)
+            save(target / "translation.json", manifest)
         # Aeneas declares the items it neither extracts nor models as axioms in templates. They
         # become opaque constants, which Lean does not count as axioms: proofs hold for every
         # definition of them, so these files trust nothing.
@@ -688,13 +902,24 @@ def project(root, out, cfg, entries):
         copytree(models, lean / "models")
         name = tomllib.loads((models / "lakefile.toml").read_text())["name"]
         requires.append((name, "models"))
-    libs = []
+    # The proof libraries that the entries reuse come along, unless they are entries themselves.
+    given = {e["package"] for e in entries}
+    added = {}
     for entry in entries:
+        for library in entry.get("library_entries", []):
+            if library["package"] not in given:
+                added.setdefault(library["package"], library)
+    libs = []
+    for entry in [*added.values(), *entries]:
         lib = entry["lib"]
         libs.append(lib)
         modules = lean / lib
         proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
-        copytree(proofs, modules)
+        if proofs.exists():
+            copytree(proofs, modules)
+        else:
+            shutil.rmtree(modules, ignore_errors=True)
+            modules.mkdir()
         if (modules / "Gen").exists():
             shutil.rmtree(modules / "Gen")
         shutil.copytree(out / "gen" / entry["package"], modules / "Gen")
@@ -765,6 +990,12 @@ def contracts_of(lean, entry):
     return json.loads(CONTRACTS.search(output).group(1))
 
 
+def library_imports(entry):
+    """The imports of the proof libraries an entry reuses, whose lemmas its proofs may use: the
+    root module of each, which imports all of its proofs."""
+    return [f"import {library['lib']}" for library in entry.get("library_entries", [])]
+
+
 def contracts_module(entry, groups, body, spec, prefix=None):
     """The text of Contracts.lean and the line of each theorem holds: for each group of contracts,
     the theorem holds of each, whose proof is body(contract), then the step spec of each for which
@@ -772,7 +1003,7 @@ def contracts_module(entry, groups, body, spec, prefix=None):
     proved with the specs of the groups before it only, as lawful_auto proved it."""
     lines = (prefix.rstrip("\n").split("\n") + [""]) if prefix is not None else [
         "import LawfulCheck.Auto", "import LawfulCheck.Contract", f"import {entry['lib']}.Gen.Funs",
-        "", "-- Written by cargo lawful: prove each contract, replacing skip. A proved contract",
+        *library_imports(entry), "", "-- Written by cargo lawful: prove each contract, replacing skip. A proved contract",
         "-- is a step spec of the function it calls first, for the contracts after it and the laws.", ""]
     at = {}
     for group in groups:
@@ -865,6 +1096,7 @@ def holds_module(entry, goals, body):
     each theorem. A goal is (namespace, name, statement): a law of an implementation, in the
     namespace of the implementation, or a claim, in the namespace of its module."""
     lines = ["import LawfulCheck.Auto", "import LawfulCheck.Check", f"import {entry['lib']}.Gen.Funs",
+             *library_imports(entry),
              *([f"import {entry['lib']}.Contracts"] if entry.get("contracts") else []),
              "", "-- Written by cargo lawful: prove each law and claim, replacing skip.", ""]
     at = {}
@@ -1229,7 +1461,14 @@ class Diagnosis:
         self.crate = json.loads(llbc.read_bytes())["translated"] if llbc.exists() else None
         models = {c.replace("-", "_") for c in cfg["models"].get("crates", [])}
         self.protected = STD | models | {entry["crate"]} | {i["trait"].split("::")[0]
-                                                           for i in entry["impls"]}
+                                                           for i in entry["impls"]} \
+            | {d["crate"] for d in entry.get("library_entries", [])}
+        # The items that the proof libraries extract are their extractions' own: hiding or leaving
+        # one opaque here would not change them, only hide the failure.
+        names = load(out / "names" / f"{entry['package']}.json") or {}
+        self.libraries = {simple_pattern(r["rust_pattern"]) for kind in MANIFEST_KINDS
+                          for r in names.get(kind, []) if r.get("rust_pattern")} \
+            if entry.get("library_entries") else set()
         self.funs, self.traits = [], {}
         if not self.crate:
             self.stuck.append(f"Charon wrote no translation of {entry['package']} "
@@ -1251,7 +1490,9 @@ class Diagnosis:
         pattern = re.sub(r"\b_#\d+\b", "_", pattern)
         crate = pattern.split("::")[0]
         whole = f"--opaque={crate}::*"
-        if crate not in self.protected and whole not in self.cfg["charon"] \
+        if pattern in self.libraries or pattern.split("<")[0] in self.libraries:
+            self.stuck.append(f"{pattern}, of a proof library this package reuses: {why}")
+        elif crate not in self.protected and whole not in self.cfg["charon"] \
                 and f"--include={crate}::*" not in self.cfg["charon"]:
             self.repairs.setdefault(whole, why)
         elif started:
@@ -1439,7 +1680,8 @@ def derived_key(root, cfg):
     """What the derived options start over on: the options of Charon, the release, features and
     models, Cargo.lock and the version of cargo lawful. They keep up with changes of the sources,
     which only add options, and of -abstract-externals, which only leave opaque what is."""
-    tables = {n: {k: t[k] for k in ("charon", "features") if k in t} for n, t in cfg["package"].items()}
+    tables = {n: {k: t[k] for k in ("charon", "features", "proofs-from") if k in t}
+              for n, t in cfg["package"].items()}
     digest = hashlib.sha256(json.dumps([cfg["charon"], cfg["release"], cfg["features"],
                                         cfg["models"], tables, VERSION]).encode())
     digest.update(hashlib.sha256((root / "Cargo.lock").read_bytes()).digest())
@@ -1531,7 +1773,9 @@ def derive_assumptions(root, out, cfg, package, entry):
     charon, _ = tools_paths(cfg)
     derived = (load(out / "derived.json") or {}).get("charon", {}).get(entry["package"], [])
     models = build_models(root, out, cfg)
-    skip = STD | {c.replace("-", "_") for c in cfg["models"].get("crates", [])}
+    # The proof libraries the package reuses are extracted, not opaque.
+    skip = STD | {c.replace("-", "_") for c in cfg["models"].get("crates", [])} \
+        | {d["crate"] for d in entry.get("library_entries", [])}
     progress = Progress("Deriving")
     found = set()
     for step, extra in enumerate(([], ["--include=core::*", "--include=alloc::*",
@@ -1968,6 +2212,7 @@ def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE):
     pipeline("track-claims", root, out, bare, selected, metadata, artifacts, claims_module)
     pipeline("extract", root, out, bare, selected, metadata, artifacts)
     manifest = load(out / "manifest.json")["packages"]
+    attach_libraries(list(manifest.values()))
     by_name = {p["name"]: p for p in packages(root, metadata, list(manifest))}
     patterns = sorted({p for name, entry in manifest.items()
                        for p in derive_assumptions(root, out, bare, by_name[name], entry)})
@@ -1987,12 +2232,31 @@ def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE):
     status("Initialized", f"{path}: {len(patterns)} assumptions (-abstract-externals) to review")
 
 
+def attach_libraries(entries):
+    """The entries, each with the entries of the proof libraries it reuses (library_entries), which
+    come before it."""
+    by_name = {e["package"]: e for e in entries}
+    for entry in entries:
+        missing = [n for n in entry.get("libraries", []) if n not in by_name]
+        if missing:
+            raise ValueError(f"the proof libraries {missing} of {entry['package']} are not tracked: "
+                             "rerun track-claims")
+        entry["library_entries"] = [by_name[n] for n in entry.get("libraries", [])]
+    return entries
+
+
 def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_module=CLAIMS_MODULE):
     """Run action on the selected packages. The proofs of a package are the Lean library
     <artifacts>/<Lib>, which is not an input of the extraction."""
     inputs = dict(source=fingerprint(root, sources(root, out, artifacts)),
                   bundle=fingerprint(BUNDLE, files(BUNDLE)), models=model_inputs(root, cfg))
-    chosen = packages(root, metadata, selected)
+    check_libraries(metadata, cfg)
+    # A package comes with the packages whose proof libraries it reuses, extracted and proved
+    # before it.
+    chosen = packages(root, metadata, with_libraries(cfg, selected) if selected else None)
+    order = with_libraries(cfg, [p["name"] for p in chosen])
+    chosen.sort(key=lambda p: order.index(p["name"]))
+    libraries = {d for p in chosen for d in proofs_from(cfg, p["name"])}
     manifest_path = out / "manifest.json"
     if action in ("track-claims", "check"):
         manifest_path.unlink(missing_ok=True)
@@ -2002,12 +2266,15 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
             impls = discover(out, package)
             # Anneal checks only the laws of implementations.
             claims = claim_modules(out, package, claims_module) if cfg["backend"] == "aeneas" else []
-            if not impls and not claims:
+            # A proof library is extracted even without laws or claims: from the items its
+            # Charon options start from, or else all of them.
+            if not impls and not claims and package["name"] not in libraries:
                 continue
             entries[package["name"]] = dict(
                 package=package["name"], crate=package["crate"],
                 manifest=package["manifest_path"], lib=camel(package["crate"]),
-                impls=impls, contracts=contract_paths(out, package), claims=claims)
+                impls=impls, contracts=contract_paths(out, package), claims=claims,
+                libraries=with_libraries(cfg, [package["name"]])[:-1])
         if not entries:
             raise ValueError("found no implementation of a Lawful trait and no claim "
                              f"(functions returning bool in a module {claims_module})")
@@ -2020,11 +2287,12 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
         if manifest["inputs"] != inputs:
             raise ValueError("the source or cargo-lawful changed: rerun track-claims")
     names = [p["name"] for p in chosen if p["name"] in manifest["packages"]]
-    if selected and len(names) != len(selected):
+    if any(n not in manifest["packages"] for n in (selected or []) + sorted(libraries)):
         raise ValueError("a selected package has no tracked lawful implementation or claim: "
                          "rerun track-claims")
-    entries = [dict(manifest["packages"][n], proofs=str(artifacts / manifest["packages"][n]["lib"]))
-               for n in names]
+    entries = attach_libraries([dict(manifest["packages"][n],
+                                     proofs=str(artifacts / manifest["packages"][n]["lib"]))
+                                for n in names])
     by_name = {p["name"]: p for p in chosen}
     receipt_path, report_path = out / "extraction.json", out / "report.json"
 
@@ -2068,6 +2336,8 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
                 receipt["generated"][entry["package"]] = anneal_extract(out, cfg, entry, proofs_of(entry))
                 save(receipt_path, receipt)
                 continue
+            for library in entry.get("libraries", []):
+                check_library_features(root, cfg, by_name[entry["package"]], by_name[library])
             receipt["generated"][entry["package"]] = derive_and_extract(
                 root, out, cfg, by_name[entry["package"]], entry)
             save(receipt_path, receipt)
@@ -2161,7 +2431,9 @@ def main():
         result = pipeline(args.action, root, out, cfg, args.package, metadata, artifacts,
                           args.claims_module)
         if args.json:
-            print(json.dumps(dict(result, output=str(out)), indent=2))
+            shown = [{k: v for k, v in e.items() if k != "library_entries"}
+                     for e in result["packages"]]
+            print(json.dumps(dict(result, packages=shown, output=str(out)), indent=2))
         elif args.action == "track-claims":
             for entry in result["packages"]:
                 for impl in entry["impls"]:

@@ -27,6 +27,7 @@ aeneas)
   fi
   python3 -m unittest discover -s tests -p "test_[im]*.py" -v
   python3 -m unittest discover -s tests -p test_aeneas.py -v
+  python3 -m unittest discover -s tests -p test_library.py -v
   ;;
 anneal)
   # Anneal confines Lean elaboration with bubblewrap, which needs unprivileged user namespaces.
