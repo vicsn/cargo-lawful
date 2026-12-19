@@ -33,7 +33,7 @@ PACKAGE_KEYS = {"charon", "aeneas", "features", "proofs-from"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
 # What a table [library.<name>] may say of a proof library outside the workspace: the directory of
 # its proofs, instead of the artifacts of the lawful.toml of its repository.
-LIBRARY_KEYS = {"artifacts"}
+LIBRARY_KEYS = {"artifacts", "release"}
 BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
@@ -415,6 +415,9 @@ def external_libraries(root, metadata, cfg):
         if not proofs.is_dir():
             raise ValueError(f"no proofs of {name} at {proofs}")
         release = theirs.get("release", DEFAULT_RELEASE) if repository else cfg["release"]
+        # [library.<name>] release: the release the library's proofs were checked with when its
+        # repository's lawful.toml (at the pinned revision) has not caught up yet.
+        release = given.get("release", release)
         if release != cfg["release"]:
             raise ValueError(f"the proofs of {name} are for the release {release} of Charon and "
                              f"Aeneas, this workspace uses {cfg['release']}")
