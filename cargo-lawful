@@ -24,7 +24,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -38,12 +38,10 @@ AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
           "-extra-includes", "LawfulCheck.Prelude", "-filter-trait-methods"]
 IGNORED = {".git", ".lake", "target", "__pycache__"}
 # The defaults of what lawful.toml leaves out: the build of vicsn/aeneas whose Charon has
-# --models, the commit of aeneas-models and the crates it models there, and the features that
-# conventionally compile the implementations of the lawful traits.
+# --models, and the features that conventionally compile the implementations of the lawful
+# traits. Models of dependencies come only from a directory that lawful.toml ([models]) or
+# --models names; cargo lawful pins none.
 DEFAULT_RELEASE = "build-rust-models.local"
-MODELS_GIT = "https://github.com/vicsn/aeneas-models"
-MODELS_REV = "55c9d999732a28f479573c937f88b3dacb965f74"
-MODELED_CRATES = ("bytes", "num-traits")
 FEATURES = ("formal", "lawful")
 # The module whose functions returning bool are claims, by the end of its path; --claims-module
 # names another.
@@ -267,8 +265,23 @@ def config(root):
     if models:
         if ("path" in models) == ("git" in models) or ("git" in models) != ("rev" in models):
             raise ValueError(f"{CONFIG}: models needs either path, or git and rev")
-        if not all(isinstance(c, str) for c in models.get("crates", [])):
+        crates = models.get("crates", [])
+        if not isinstance(crates, list) or not all(isinstance(c, str) for c in crates):
             raise ValueError(f"{CONFIG}: models.crates must be a list of crate names")
+    return cfg
+
+
+def with_models(cfg, directory):
+    """Use the models of directory (--models) instead of where [models] of lawful.toml points;
+    its crates, if listed, stay."""
+    if directory is None:
+        return cfg
+    if not directory.is_dir():
+        raise ValueError(f"--models: {directory} is not a directory")
+    crates = (cfg.get("models") or {}).get("crates")
+    cfg["models"] = dict(path=str(directory.resolve()))
+    if crates is not None:
+        cfg["models"]["crates"] = crates
     return cfg
 
 
@@ -282,18 +295,16 @@ def locked_versions(root):
 
 def resolve(root, metadata, cfg):
     """Fill in what lawful.toml leaves out: the features named formal or lawful of the
-    workspace's packages, and the models of aeneas-models at MODELS_REV that cover the versions
-    the workspace locks."""
+    workspace's packages, and, when the models do not list their crates, the crates of the model
+    directory whose model covers every version the workspace locks."""
     if cfg["features"] is None:
         cfg["features"] = sorted({f for p in metadata["packages"] for f in p["features"]
                                   if f in FEATURES})
     if cfg["models"] is None:
         cfg["models"] = {}
-        if cfg["backend"] == "aeneas" and set(MODELED_CRATES) & set(locked_versions(root)):
-            default = dict(git=MODELS_GIT, rev=MODELS_REV)
-            crates = available_models(root, dict(models=default))
-            if crates:
-                cfg["models"] = dict(default, crates=crates)
+    if cfg["models"] and "crates" not in cfg["models"]:
+        crates = available_models(root, cfg) if cfg["backend"] == "aeneas" else []
+        cfg["models"] = dict(cfg["models"], crates=crates)
     return cfg
 
 
@@ -497,8 +508,14 @@ def satisfies(version, requirement):
 
 
 def models_root(root, cfg):
-    """The checkout of the model repository: a path, or a commit of a Git repository fetched once
-    into the cache."""
+    """The directory of the models, with one crate per model: the directory of models.path
+    (relative to the workspace root) or of a commit of the Git repository models.git, fetched once
+    into the cache; its subdirectory models/ if it has one, as in vicsn/aeneas-models."""
+    base = models_checkout(root, cfg)
+    return base / "models" if (base / "models").is_dir() else base
+
+
+def models_checkout(root, cfg):
     models = cfg["models"]
     if "path" in models:
         path = (root / models["path"]).resolve()
@@ -527,8 +544,8 @@ def model_inputs(root, cfg):
         return dict(git=models["git"], rev=models["rev"], crates=sorted(models.get("crates", [])))
     base = models_root(root, cfg)
     # Charon writes a lock file beside each model.
-    return dict(crates={c: fingerprint(base / "models" / c, [
-        p for p in files(base / "models" / c) if p.name != "Cargo.lock"])
+    return dict(path=str(base), crates={c: fingerprint(base / c, [
+        p for p in files(base / c) if p.name != "Cargo.lock"])
         for c in sorted(models.get("crates", []))})
 
 
@@ -547,7 +564,7 @@ def build_models(root, out, cfg):
     progress = Progress("Modeling")
     options = []
     for done, name in enumerate(names):
-        directory = base / "models" / name
+        directory = base / name
         manifest = directory / "Cargo.toml"
         if not manifest.is_file():
             raise ValueError(f"no model of {name} in {base}")
@@ -1154,7 +1171,7 @@ def available_models(root, cfg):
     base = models_root(root, cfg)
     locked = locked_versions(root)
     found = []
-    for manifest in sorted((base / "models").glob("*/Cargo.toml")):
+    for manifest in sorted(base.glob("*/Cargo.toml")):
         name = manifest.parent.name
         meta = tomllib.loads(manifest.read_text())["package"].get("metadata", {}).get("model", {})
         versions = locked.get(name)
@@ -1956,14 +1973,14 @@ def scaffold_impls(root, out, cfg, selected):
         run(root, "rustfmt", "--edition", editions[file], file, check=False)
 
 
-def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE):
+def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE, models=None):
     """Write a lawful.toml when there is none; derive its -abstract-externals from an extraction
     without them; then extract with them and list the opaque functions."""
     path = root / CONFIG
     if not path.exists():
         path.write_text(SKELETON)
         status("Created", f"{path}")
-    cfg = resolve(root, metadata, config(root))
+    cfg = resolve(root, metadata, with_models(config(root), models))
     scaffold_impls(root, out, cfg, selected)
     bare = without_assumptions(cfg)
     pipeline("track-claims", root, out, bare, selected, metadata, artifacts, claims_module)
@@ -1978,7 +1995,7 @@ def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE):
         status("Assumed" if pattern in before else "New", pattern, "1;33")
     for pattern in sorted(before - set(patterns)):
         status("Dropped", pattern, "1;33")
-    cfg = resolve(root, metadata, config(root))
+    cfg = resolve(root, metadata, with_models(config(root), models))
     pipeline("track-claims", root, out, cfg, selected, metadata, artifacts, claims_module)
     pipeline("extract", root, out, cfg, selected, metadata, artifacts)
     for entry in manifest.values():
@@ -2128,6 +2145,10 @@ def main():
     parser.add_argument("--claims-module", default=CLAIMS_MODULE,
                         help="the module whose functions returning bool are claims, by the end of "
                         f"its path (default: {CLAIMS_MODULE})")
+    parser.add_argument("--models", type=Path, metavar="DIR",
+                        help="the directory of the models of dependencies in safe Rust, one crate "
+                        "per model (or in its subdirectory models/); default: [models] of "
+                        "lawful.toml")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="show the output of Cargo, Charon, Aeneas and Lake")
     parser.add_argument("--json", action="store_true", help="print the result as JSON on stdout")
@@ -2137,7 +2158,8 @@ def main():
     metadata = json.loads(run(Path.cwd(), "cargo", "metadata", "--locked", "--no-deps",
                               "--format-version", "1", capture=True))
     root = Path(metadata["workspace_root"])
-    cfg = resolve(root, metadata, config(root)) if args.action != "init" else None
+    cfg = (resolve(root, metadata, with_models(config(root), args.models))
+           if args.action != "init" else None)
     out = (args.output_dir or Path(metadata["target_directory"]) / "lawful").resolve()
     if root.is_relative_to(out) or BUNDLE.is_relative_to(out):
         raise ValueError("choose a dedicated output directory")
@@ -2156,7 +2178,7 @@ def main():
         LOG = out / "lawful.log"
         LOG.write_text("")
         if args.action == "init":
-            init(root, out, metadata, args.package, artifacts, args.claims_module)
+            init(root, out, metadata, args.package, artifacts, args.claims_module, args.models)
             status("Finished", f"init (log: {LOG})")
             return
         result = pipeline(args.action, root, out, cfg, args.package, metadata, artifacts,
