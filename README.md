@@ -114,9 +114,9 @@ Each command requires the directory of the proofs, `--artifacts PATH` or `artifa
 `--output-dir PATH` for a dedicated empty or previously initialized directory for everything
 else. The default is Cargo's target directory plus `lawful/`. The extraction is written there
 only: it is derived, so a workspace does not commit it. `--claims-module PATH` (default
-`formal::claims`) names the modules of claims by the end of their path. `--models DIR` names
-the directory of the [models of dependencies](#models-of-dependencies) instead of `[models]`
-of `lawful.toml`. Stderr shows a progress
+`formal::claims`) names the modules of claims by the end of their path. `--models DIR`
+(repeatable) names the directories of the [models of dependencies](#models-of-dependencies)
+instead of `[[models]]` of `lawful.toml`. Stderr shows a progress
 bar for each step on a terminal, then one line per implementation, `Proved <trait> for <type>`,
 and one per claim, `Proved claim <path>`, or `Failed` when the check rejects it. The output of
 Cargo, Charon, Aeneas and Lake goes to `lawful.log` in the output directory; a failing step also
@@ -138,7 +138,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.15.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.16.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -151,9 +151,12 @@ aeneas = [                      # assumptions, audited; derived by init
 release = "build-20db1d0"       # the vicsn/aeneas build of Charon and Aeneas
 features = ["lawful"]           # the features that compile the implementations
 lean-models = "lean/models"     # a Lake package of Lean models (trusted)
-[models]                        # models in safe Rust (trusted), unless --models names a directory
-path = "../my-models"           # a directory, relative to the workspace root; or git and rev
+[[models]]                      # models in safe Rust (trusted), unless --models names directories
+path = "../my-models"           # a directory, relative to the workspace root
 crates = ["bytes"]              # optional: default, every model that covers the locked versions
+[[models]]                      # another directory, which must model other crates
+git = "https://github.com/vicsn/aeneas-models"
+rev = "55c9d999732a28f479573c937f88b3dacb965f74"
 [package.my-crate]              # for one package: options added to those above, and its features
 charon = ["--include=my_dep::parse"]
 aeneas = ["-abstract-externals", "my_dep::digest"]
@@ -171,9 +174,9 @@ traits in dependencies, which rustdoc of the workspace does not show (see
 * `release`: the build this version of cargo lawful pins (`build-rust-models.local`).
 * `features`: the features named `formal` or `lawful` of the workspace's packages, unless the
   package's table names its own.
-* `crates` of `[models]`: the models of the [model directory](#models-of-dependencies) that
-  cover every version of their crate the workspace locks. cargo lawful pins no models: without
-  `[models]` or `--models`, it uses none.
+* `crates` of each `[[models]]`: the models of the [model directory](#models-of-dependencies)
+  that cover every version of their crate the workspace locks. cargo lawful pins no models:
+  without `[[models]]` or `--models`, it uses none.
 * The module of each lawful trait of another crate (`--include`), whose provided methods are the
   laws, and `--opaque` for each function of `-abstract-externals`.
 * The Charon options that make the extraction go through. `extract` repairs each failure of
@@ -338,18 +341,25 @@ items, so that Aeneas extracts the model like any other code. The Charon of `rel
 `[package.metadata.model]` the versions of its crate it follows; `extract` refuses a workspace
 that locks another version.
 
-The models come from a model directory, which holds one model crate per directory
+The models come from model directories. A model directory holds one model crate per directory
 (`<dir>/<crate>/Cargo.toml`), or holds them in its subdirectory `models/`, as
-[aeneas-models](https://github.com/vicsn/aeneas-models) does. Name it in one of these ways:
+[aeneas-models](https://github.com/vicsn/aeneas-models) does. Name the model directories in one
+of these ways:
 
-* `--models DIR` on the command line, relative to the current directory. It replaces the
-  location of `[models]` and keeps its `crates`.
-* `path = "DIR"` in `[models]` of `lawful.toml`, relative to the workspace root.
-* `git = "URL"` and `rev = "COMMIT"` in `[models]`: cargo lawful fetches the commit once into
-  `~/.cache/cargo-lawful/models/`.
+* `--models DIR` on the command line, once per directory, relative to the current directory. It
+  replaces the `[[models]]` of `lawful.toml`, and uses each model that covers the locked
+  versions.
+* One `[[models]]` table per directory in `lawful.toml` (a single `[models]` table also works):
+  * `path = "DIR"`, relative to the workspace root, or
+  * `git = "URL"` and `rev = "COMMIT"`, which cargo lawful fetches once into
+    `~/.cache/cargo-lawful/models/`.
 
-`crates` in `[models]` lists the models to use; without it, cargo lawful uses each model of the
-directory that covers every version of its crate the workspace locks. A changed model extracts
+A crate has at most one model. If two directories model the same crate, cargo lawful stops before
+it builds or extracts anything and names the crate and both directories. To choose one, list
+`crates` in the other directory's table.
+
+`crates` in a `[[models]]` table lists the models to use; without it, cargo lawful uses each
+model of the directory that covers every version of its crate the workspace locks. A changed model extracts
 again.
 
 ## The Anneal backend
@@ -358,7 +368,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.15.0"
+version = "0.16.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

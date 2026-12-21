@@ -24,7 +24,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.15.0"
+VERSION = "0.16.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -39,8 +39,8 @@ AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
 IGNORED = {".git", ".lake", "target", "__pycache__"}
 # The defaults of what lawful.toml leaves out: the build of vicsn/aeneas whose Charon has
 # --models, and the features that conventionally compile the implementations of the lawful
-# traits. Models of dependencies come only from a directory that lawful.toml ([models]) or
-# --models names; cargo lawful pins none.
+# traits. Models of dependencies come only from the directories that lawful.toml ([[models]])
+# or --models names; cargo lawful pins none.
 DEFAULT_RELEASE = "build-rust-models.local"
 FEATURES = ("formal", "lawful")
 # The module whose functions returning bool are claims, by the end of its path; --claims-module
@@ -257,32 +257,47 @@ def config(root):
             raise ValueError(f"{CONFIG}: [package.{name}] may set only {sorted(PACKAGE_KEYS)}")
         if not all(isinstance(a, str) for key in PACKAGE_KEYS for a in table.get(key, [])):
             raise ValueError(f"{CONFIG}: the keys of [package.{name}] are lists of strings")
+    # [models] is one model directory, [[models]] a list of them; an empty table names none.
     models = cfg.setdefault("models", None)
     if models is None:
         return cfg
-    if not isinstance(models, dict) or set(models) - MODEL_KEYS:
-        raise ValueError(f"{CONFIG}: models must be a table with keys among {sorted(MODEL_KEYS)}")
-    if models:
-        if ("path" in models) == ("git" in models) or ("git" in models) != ("rev" in models):
-            raise ValueError(f"{CONFIG}: models needs either path, or git and rev")
-        crates = models.get("crates", [])
+    sources = [models] if isinstance(models, dict) else models
+    if not isinstance(sources, list):
+        raise ValueError(f"{CONFIG}: models must be a table or an array of tables")
+    for source in sources:
+        if not isinstance(source, dict) or set(source) - MODEL_KEYS:
+            raise ValueError(f"{CONFIG}: each models must be a table with keys among "
+                             f"{sorted(MODEL_KEYS)}")
+        if not source:
+            continue
+        if ("path" in source) == ("git" in source) or ("git" in source) != ("rev" in source):
+            raise ValueError(f"{CONFIG}: each models needs either path, or git and rev")
+        crates = source.get("crates", [])
         if not isinstance(crates, list) or not all(isinstance(c, str) for c in crates):
             raise ValueError(f"{CONFIG}: models.crates must be a list of crate names")
+    cfg["models"] = [s for s in sources if s]
     return cfg
 
 
-def with_models(cfg, directory):
-    """Use the models of directory (--models) instead of where [models] of lawful.toml points;
-    its crates, if listed, stay."""
-    if directory is None:
+def with_models(cfg, directories):
+    """Use the models of directories (--models, repeatable) instead of the model directories of
+    lawful.toml."""
+    if not directories:
         return cfg
-    if not directory.is_dir():
-        raise ValueError(f"--models: {directory} is not a directory")
-    crates = (cfg.get("models") or {}).get("crates")
-    cfg["models"] = dict(path=str(directory.resolve()))
-    if crates is not None:
-        cfg["models"]["crates"] = crates
+    for directory in directories:
+        if not directory.is_dir():
+            raise ValueError(f"--models: {directory} is not a directory")
+    cfg["models"] = [dict(path=str(d.resolve())) for d in directories]
     return cfg
+
+
+def describe_models(source):
+    return source["path"] if "path" in source else f"{source['git']} at {source['rev']}"
+
+
+def model_crates(cfg):
+    """The crates that the model directories model, once resolved."""
+    return [c for source in cfg["models"] for c in source["crates"]]
 
 
 def locked_versions(root):
@@ -295,16 +310,26 @@ def locked_versions(root):
 
 def resolve(root, metadata, cfg):
     """Fill in what lawful.toml leaves out: the features named formal or lawful of the
-    workspace's packages, and, when the models do not list their crates, the crates of the model
-    directory whose model covers every version the workspace locks."""
+    workspace's packages, and, for each model directory that does not list its crates, the crates
+    whose model there covers every version the workspace locks. Two directories must not model
+    the same crate: Charon would swap in either."""
     if cfg["features"] is None:
         cfg["features"] = sorted({f for p in metadata["packages"] for f in p["features"]
                                   if f in FEATURES})
     if cfg["models"] is None:
-        cfg["models"] = {}
-    if cfg["models"] and "crates" not in cfg["models"]:
-        crates = available_models(root, cfg) if cfg["backend"] == "aeneas" else []
-        cfg["models"] = dict(cfg["models"], crates=crates)
+        cfg["models"] = []
+    for source in cfg["models"]:
+        if "crates" not in source:
+            source["crates"] = available_models(root, source) if cfg["backend"] == "aeneas" else []
+    owners = {}
+    for source in cfg["models"]:
+        for crate in source["crates"]:
+            owners.setdefault(crate, []).append(describe_models(source))
+    conflicts = {c: o for c, o in sorted(owners.items()) if len(o) > 1}
+    if conflicts:
+        raise ValueError("more than one model of the same crate: " + "; ".join(
+            f"{c} in {', '.join(o)}" for c, o in conflicts.items())
+            + f". List crates in each [[models]] of {CONFIG} so that each crate has one model")
     return cfg
 
 
@@ -507,16 +532,15 @@ def satisfies(version, requirement):
     return True
 
 
-def models_root(root, cfg):
-    """The directory of the models, with one crate per model: the directory of models.path
-    (relative to the workspace root) or of a commit of the Git repository models.git, fetched once
-    into the cache; its subdirectory models/ if it has one, as in vicsn/aeneas-models."""
-    base = models_checkout(root, cfg)
+def models_root(root, source):
+    """The directory of the models of one source, with one crate per model: the directory of path
+    (relative to the workspace root) or of a commit of the Git repository git, fetched once into
+    the cache; its subdirectory models/ if it has one, as in vicsn/aeneas-models."""
+    base = models_checkout(root, source)
     return base / "models" if (base / "models").is_dir() else base
 
 
-def models_checkout(root, cfg):
-    models = cfg["models"]
+def models_checkout(root, models):
     if "path" in models:
         path = (root / models["path"]).resolve()
         if not path.is_dir():
@@ -536,34 +560,38 @@ def models_checkout(root, cfg):
 
 
 def model_inputs(root, cfg):
-    """What the extraction depends on in the models: the commit, or the files of a path."""
-    models = cfg["models"]
-    if not models:
-        return None
-    if "git" in models:
-        return dict(git=models["git"], rev=models["rev"], crates=sorted(models.get("crates", [])))
-    base = models_root(root, cfg)
-    # Charon writes a lock file beside each model.
-    return dict(path=str(base), crates={c: fingerprint(base / c, [
-        p for p in files(base / c) if p.name != "Cargo.lock"])
-        for c in sorted(models.get("crates", []))})
+    """What the extraction depends on in the models: of each source, the commit, or the files of
+    a path."""
+    inputs = []
+    for models in cfg["models"]:
+        if "git" in models:
+            inputs.append(dict(git=models["git"], rev=models["rev"],
+                               crates=sorted(models["crates"])))
+            continue
+        base = models_root(root, models)
+        # Charon writes a lock file beside each model.
+        inputs.append(dict(path=str(base), crates={c: fingerprint(base / c, [
+            p for p in files(base / c) if p.name != "Cargo.lock"])
+            for c in sorted(models["crates"])}))
+    return inputs
 
 
 def build_models(root, out, cfg):
     """Translate each model with Charon, after checking that it models the version of its crate
     that the workspace locks. Returns the options that make Charon use them."""
-    names = cfg["models"].get("crates", [])
-    if not names:
+    chosen = [(models_root(root, source), name) for source in cfg["models"]
+              for name in source["crates"]]
+    if not chosen:
         return []
+    names = [name for _, name in chosen]
     charon, _ = tools_paths(cfg)
-    base = models_root(root, cfg)
     lock = tomllib.loads((root / "Cargo.lock").read_text())
     locked = {}
     for package in lock.get("package", []):
         locked.setdefault(package["name"], []).append(package["version"])
     progress = Progress("Modeling")
     options = []
-    for done, name in enumerate(names):
+    for done, (base, name) in enumerate(chosen):
         directory = base / name
         manifest = directory / "Cargo.toml"
         if not manifest.is_file():
@@ -1166,9 +1194,9 @@ LOCATION = re.compile(r"^Source: '([^']*)', lines (\d+):(\d+)-(\d+):(\d+)", re.M
 LEAN_ERROR = re.compile(r"^error: \S*?/Gen/(\w+)\.lean:(\d+):\d+: (.*)$", re.M)
 
 
-def available_models(root, cfg):
-    """The crates of the model repository whose model covers every version the workspace locks."""
-    base = models_root(root, cfg)
+def available_models(root, source):
+    """The crates of a model directory whose model covers every version the workspace locks."""
+    base = models_root(root, source)
     locked = locked_versions(root)
     found = []
     for manifest in sorted(base.glob("*/Cargo.toml")):
@@ -1245,7 +1273,7 @@ class Diagnosis:
         self.repairs, self.stuck = {}, []
         llbc = out / f"{entry['crate']}.llbc"
         self.crate = json.loads(llbc.read_bytes())["translated"] if llbc.exists() else None
-        models = {c.replace("-", "_") for c in cfg["models"].get("crates", [])}
+        models = {c.replace("-", "_") for c in model_crates(cfg)}
         self.protected = STD | models | {entry["crate"]} | {i["trait"].split("::")[0]
                                                            for i in entry["impls"]}
         self.funs, self.traits = [], {}
@@ -1549,7 +1577,7 @@ def derive_assumptions(root, out, cfg, package, entry):
     charon, _ = tools_paths(cfg)
     derived = (load(out / "derived.json") or {}).get("charon", {}).get(entry["package"], [])
     models = build_models(root, out, cfg)
-    skip = STD | {c.replace("-", "_") for c in cfg["models"].get("crates", [])}
+    skip = STD | {c.replace("-", "_") for c in model_crates(cfg)}
     progress = Progress("Deriving")
     found = set()
     for step, extra in enumerate(([], ["--include=core::*", "--include=alloc::*",
@@ -2145,10 +2173,10 @@ def main():
     parser.add_argument("--claims-module", default=CLAIMS_MODULE,
                         help="the module whose functions returning bool are claims, by the end of "
                         f"its path (default: {CLAIMS_MODULE})")
-    parser.add_argument("--models", type=Path, metavar="DIR",
-                        help="the directory of the models of dependencies in safe Rust, one crate "
-                        "per model (or in its subdirectory models/); default: [models] of "
-                        "lawful.toml")
+    parser.add_argument("--models", type=Path, metavar="DIR", action="append",
+                        help="a directory of models of dependencies in safe Rust, one crate per "
+                        "model (or in its subdirectory models/); repeatable, no two may model the "
+                        "same crate; default: [[models]] of lawful.toml")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="show the output of Cargo, Charon, Aeneas and Lake")
     parser.add_argument("--json", action="store_true", help="print the result as JSON on stdout")
