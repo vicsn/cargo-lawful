@@ -158,6 +158,7 @@ refinements = "formal/public-refinements.txt"
 Each non-comment line in the exceptions file contains a fully qualified Rust claims module,
 a claim name and a reason. Each refinement line contains the module, a refinement claim,
 a model function path and a public function as displayed by the report, separated by spaces.
+The public function comes last and may hold spaces, as `<Type as Trait>::method` does.
 The refinement must reach both functions. Other claims in that module reaching the model
 function then receive credit for the public function through that refinement.
 
@@ -170,7 +171,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.17.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.18.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -207,7 +208,7 @@ traits in dependencies, which rustdoc of the workspace does not show (see
 * `features`: the features named `formal` or `lawful` of the workspace's packages, unless the
   package's table names its own.
 * `crates` of each `[[models]]`: the models of the [model directory](#models-of-dependencies)
-  that cover every version of their crate the workspace locks. cargo lawful pins no models:
+  that cover every version of their crate the package uses. cargo lawful pins no models:
   without `[[models]]` or `--models`, it uses none.
 * The module of each lawful trait of another crate (`--include`), whose provided methods are the
   laws, and `--opaque` for each function of `-abstract-externals`.
@@ -370,8 +371,8 @@ A model of a crate is a crate with the same name, module paths and signatures in
 translates it with `--translate-all-methods` and replaces the items of the real crate with its
 items, so that Aeneas extracts the model like any other code. The Charon of `release` must have
 `--models` (the `rust-models` branch of vicsn/charon). A model states in
-`[package.metadata.model]` the versions of its crate it follows; `extract` refuses a workspace
-that locks another version.
+`[package.metadata.model]` the versions of its crate it follows; `extract` refuses a package
+that uses another version.
 
 The models come from model directories. A model directory holds one model crate per directory
 (`<dir>/<crate>/Cargo.toml`), or holds them in its subdirectory `models/`, as
@@ -400,7 +401,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.17.0"
+version = "0.18.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

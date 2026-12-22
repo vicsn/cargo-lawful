@@ -24,7 +24,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.17.0"
+VERSION = "0.18.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts", "coverage"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -594,9 +594,32 @@ def model_inputs(root, cfg):
     return inputs
 
 
-def build_models(root, out, cfg):
+def reachable_versions(lock, package):
+    """The versions of every crate that a package of the workspace depends on, by name. A
+    workspace may lock several versions of a crate, of which the package uses one."""
+    packages = lock.get("package", [])
+    by_name = {}
+    for p in packages:
+        by_name.setdefault(p["name"], []).append(p)
+    todo = list(by_name.get(package, []))
+    seen, found = set(), {}
+    while todo:
+        p = todo.pop()
+        if (key := (p["name"], p["version"], p.get("source"))) in seen:
+            continue
+        seen.add(key)
+        found.setdefault(p["name"], []).append(p["version"])
+        for dependency in p.get("dependencies", []):
+            # "name", "name version" if the name is ambiguous, or "name version (source)".
+            name, *version = dependency.split(" ")
+            todo += [d for d in by_name.get(name, []) if not version or d["version"] == version[0]]
+    return found
+
+
+def build_models(root, out, cfg, package=None):
     """Translate each model with Charon, after checking that it models the version of its crate
-    that the workspace locks. Returns the options that make Charon use them."""
+    that the workspace locks, or that the package uses. Returns the options that make Charon use
+    them."""
     chosen = [(models_root(root, source), name) for source in cfg["models"]
               for name in source["crates"]]
     if not chosen:
@@ -604,9 +627,12 @@ def build_models(root, out, cfg):
     names = [name for _, name in chosen]
     charon, _ = tools_paths(cfg)
     lock = tomllib.loads((root / "Cargo.lock").read_text())
-    locked = {}
-    for package in lock.get("package", []):
-        locked.setdefault(package["name"], []).append(package["version"])
+    if package is not None:
+        locked = reachable_versions(lock, package)
+    else:
+        locked = {}
+        for p in lock.get("package", []):
+            locked.setdefault(p["name"], []).append(p["version"])
     progress = Progress("Modeling")
     options = []
     for done, (base, name) in enumerate(chosen):
@@ -676,7 +702,7 @@ def extract(root, out, cfg, package, entry, derived=()):
     the options of lawful.toml and the derived ones."""
     charon, aeneas = tools_paths(cfg)
     lib = entry["lib"]
-    models = build_models(root, out, cfg)
+    models = build_models(root, out, cfg, package["name"])
     progress = Progress("Extracting")
     stage = Path(tempfile.mkdtemp(dir=out))
     kept = out / f"{package['crate']}.llbc"
@@ -1594,7 +1620,7 @@ def derive_assumptions(root, out, cfg, package, entry):
     cfg = package_cfg(cfg, entry["package"])
     charon, _ = tools_paths(cfg)
     derived = (load(out / "derived.json") or {}).get("charon", {}).get(entry["package"], [])
-    models = build_models(root, out, cfg)
+    models = build_models(root, out, cfg, entry["package"])
     skip = STD | {c.replace("-", "_") for c in model_crates(cfg)}
     progress = Progress("Deriving")
     found = set()

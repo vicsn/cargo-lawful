@@ -308,7 +308,7 @@ def read_refinements(path):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        parts = line.split()
+        parts = line.split(None, 3)
         if len(parts) != 4:
             sys.exit(f"{path}:{number}: expected 'target refinement_claim model_function public_function'")
         out.append(tuple(parts))
