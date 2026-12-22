@@ -24,9 +24,9 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.16.0"
+VERSION = "0.17.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
-        "lean-models", "package", "artifacts"}
+        "lean-models", "package", "artifacts", "coverage"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
 # features instead of the workspace's.
 PACKAGE_KEYS = {"charon", "aeneas", "features"}
@@ -157,7 +157,7 @@ def run(directory, *args, capture=False, check=True, progress=None, span=(0.0, 1
     if capture:
         result = subprocess.run(args, cwd=directory, text=True, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        code, logged = result.returncode, result.stderr
+        code, logged = result.returncode, result.stderr + (result.stdout if result.returncode else "")
         record(args, logged)
         if VERBOSE:
             sys.stderr.write(logged)
@@ -235,6 +235,12 @@ def config(root):
     if cfg.get("version") != VERSION:
         raise ValueError(f"{CONFIG} names cargo lawful version {cfg.get('version')!r}, "
                          f"this is {VERSION}: set version = \"{VERSION}\" or use that version")
+    coverage = cfg.get("coverage", {})
+    if (not isinstance(coverage, dict) or set(coverage) - {"packages", "exceptions", "refinements"}
+            or not isinstance(coverage.get("packages", []), list)
+            or not all(isinstance(p, str) for p in coverage.get("packages", []))
+            or not all(isinstance(coverage.get(k, ""), str) for k in ("exceptions", "refinements"))):
+        raise ValueError(f"{CONFIG}: [coverage] accepts packages (a list), exceptions and refinements (paths)")
     cfg.setdefault("backend", "aeneas")
     if cfg["backend"] not in BACKENDS:
         raise ValueError(f"{CONFIG}: backend must be one of {list(BACKENDS)}")
@@ -340,6 +346,18 @@ def package_cfg(cfg, name):
     return dict(cfg, charon=cfg["charon"] + table.get("charon", []),
                 aeneas=cfg["aeneas"] + table.get("aeneas", []),
                 features=table.get("features", cfg["features"]))
+
+
+def workspace_flags(root):
+    """Preserve workspace build flags when setting RUSTFLAGS and RUSTDOCFLAGS for discovery."""
+    path = root / ".cargo/config.toml"
+    if not path.is_file():
+        return
+    build = tomllib.loads(path.read_text()).get("build", {})
+    for key in ("rustflags", "rustdocflags"):
+        flags = build.get(key, [])
+        if flags:
+            os.environ.setdefault(key.upper(), " ".join(flags) if isinstance(flags, list) else flags)
 
 
 def rustflags(variable):
@@ -784,7 +802,7 @@ def roster(lean, entry, verb="Scaffolding"):
     script.write_text(f"import LawfulCheck.Roster\nimport {entry['lib']}.Gen.Funs\n"
                       f"#lawful_roster {entry['crate']}\n")
     try:
-        output = run(lean, "lake", "env", "lean", script.name, capture=True)
+        output = run(lean, "lake", "lean", script.name, capture=True)
     finally:
         script.unlink()
     return json.loads(ROSTER.search(output).group(1))
@@ -805,7 +823,7 @@ def contracts_of(lean, entry):
     script.write_text(f"import LawfulCheck.Contract\nimport {entry['lib']}.Gen.Funs\n"
                       f"#lawful_contracts {entry['crate']}\n")
     try:
-        output = run(lean, "lake", "env", "lean", script.name, capture=True)
+        output = run(lean, "lake", "lean", script.name, capture=True)
     finally:
         script.unlink()
     return json.loads(CONTRACTS.search(output).group(1))
@@ -2088,12 +2106,14 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
                                      for e in entries})
 
     result = dict(packages=entries)
-    if action == "status":
+    if action in ("status", "coverage"):
         receipt, report = load(receipt_path) or {}, load(report_path) or {}
         current = state()
         result["extracted"] = all(receipt.get("inputs") == inputs
                                   and receipt.get("generated", {}).get(e["package"])
                                   == current["generated"][e["package"]] for e in entries)
+        if action == "coverage":
+            return result
         now = proved()
         result["proved"] = result["extracted"] and all(
             report.get("proofs", {}).get(e["package"]) == now["proofs"][e["package"]]
@@ -2144,6 +2164,98 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
     return result
 
 
+def coverage(root, out, cfg, metadata, entries, args):
+    """Trace the current extraction, independently of the handwritten proof build."""
+    entries = [e for e in entries if e["claims"]]
+    if not entries:
+        raise ValueError("coverage needs an Aeneas extraction with claims")
+    scripts = BUNDLE / "coverage"
+    dest = out / "coverage"
+    dest.mkdir(exist_ok=True)
+    empty = out / "empty"
+    empty.mkdir(exist_ok=True)
+    lean = project(root, out, cfg, [dict(e, proofs=str(empty)) for e in entries])
+    traces = {}
+    models = {crate.replace("-", "_") for source in cfg["models"] for crate in source["crates"]}
+    for entry in entries:
+        for module in entry["claims"]:
+            name = module["module"]
+            ns = lean_name(name)
+            driver = lean / "Coverage.lean"
+            driver.write_text(f"import {entry['lib']}.Gen.Funs\nimport LawfulCheck.Coverage\n"
+                              f"#claim_coverage {ns}\n")
+            data = run(lean, "lake", "lean", driver.name, capture=True)
+            rows = [line.split("\t") for line in data.splitlines() if line.count("\t") == 6]
+            found = sorted(row[0] for row in rows if row[1] == f"{ns}.{row[0]}")
+            if found != module["claims"]:
+                raise ValueError(f"coverage of {name} differs from the tracked claims: {found}")
+            traces[name] = dest / f"{ns}.tsv"
+            # Model paths are relative to the model crate. Keep them outside the
+            # workspace even when the workspace also has a file named src/lib.rs.
+            for row in rows:
+                crate = row[2].split("::", 1)[0]
+                if crate in models and not Path(row[3]).is_absolute():
+                    row[3] = f"/models/{crate}/{row[3]}"
+            traces[name].write_text("".join("\t".join(row) + "\n" for row in rows))
+
+    failures = []
+
+    def report(script, *options):
+        result = subprocess.run([sys.executable, "-I", scripts / script, *options], cwd=root)
+        if result.returncode:
+            failures.append(Path(script).stem)
+
+    pairs = [f"{name}={path}" for name, path in traces.items()]
+    mode = ["--write"] if args.write else ["--check"] if args.check else []
+    if not args.reverse:
+        report("trusted.py", "--claims", *pairs, *mode)
+        if "coverage" not in cfg and not args.public:
+            if failures:
+                raise ValueError("trusted coverage failed")
+            return
+    options = cfg.get("coverage", {})
+    names = [e["package"] for e in entries]
+    if not args.reverse:
+        names.extend(options.get("packages", []))
+    libs = packages(root, metadata, sorted(set(names)))
+    docs = dest / "cargo"
+    run(root, "cargo", "doc", "--locked", "--lib", "--no-deps", "--target-dir", docs,
+        *(arg for p in libs for arg in ("-p", p["name"])),
+        RUSTDOCFLAGS=os.environ.get("RUSTDOCFLAGS", "") +
+        " -Z unstable-options --output-format json --cap-lints warn",
+        RUSTC_BOOTSTRAP=",".join(p["crate"] for p in libs))
+    rustdoc = {p["crate"]: docs / "doc" / f"{p['crate']}.json" for p in libs}
+    if not args.reverse:
+        policy = [arg for k in ("exceptions", "refinements") if k in options
+                  for arg in ("--" + k, root / options[k])]
+        report("public.py", "--claims", *pairs, "--rustdoc", *rustdoc.values(),
+               "--tsv", dest / "public.tsv", *policy, *mode,
+               *(["--partial"] if args.package else []))
+        if failures:
+            raise ValueError(f"{', '.join(failures)} coverage failed")
+        return
+    for entry in entries:
+        crate = entry["crate"]
+        graph = dest / f"{crate}.json"
+        # Dylint nests a Cargo target directory per toolchain. Invalidate only this
+        # package so a cached cargo check cannot silently skip writing the graph.
+        for target in (dest / "dylint/dylint/target").glob("*"):
+            if target.is_dir():
+                run(root, "cargo", "clean", "-p", entry["package"], "--target-dir", target)
+        graph.unlink(missing_ok=True)
+        run(root, "cargo", "dylint", "--path", scripts / "callgraph", "--",
+            "-p", entry["package"], "--lib", CLAIM_CALLGRAPH_OUT=str(dest),
+            CARGO_TARGET_DIR=str(dest / "dylint"))
+        if not graph.is_file():
+            raise ValueError(f"Dylint did not write {graph}")
+        print(f"## {entry['package']}", flush=True)
+        report("report.py", "--crate", crate, "--rustdoc", rustdoc[crate], "--graph", graph,
+               "--claims", *(traces[m["module"]] for m in entry["claims"]),
+               "--only", args.only, "--json", dest / f"report-{crate}.json")
+    if failures:
+        raise ValueError("reverse coverage failed")
+
+
 def proofs_dir(root, given):
     """The directory of the proofs: --artifacts, or else the key artifacts of lawful.toml, relative
     to the workspace root. One of them is required, so that the proofs never land somewhere that
@@ -2162,7 +2274,7 @@ def main():
     parser = argparse.ArgumentParser(prog="cargo lawful", description=__doc__)
     parser.add_argument("--version", action="version", version=f"cargo lawful {VERSION}")
     parser.add_argument("action", choices=["init", "track-claims", "status", "extract", "prove",
-                                           "check"])
+                                           "check", "coverage"])
     parser.add_argument("-p", "--package", action="append",
                         help="a workspace package (repeatable); default: the whole workspace")
     parser.add_argument("--output-dir", type=Path)
@@ -2180,12 +2292,26 @@ def main():
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="show the output of Cargo, Charon, Aeneas and Lake")
     parser.add_argument("--json", action="store_true", help="print the result as JSON on stdout")
+    group = parser.add_argument_group("coverage")
+    mode = group.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="reject stale claim documentation")
+    mode.add_argument("--write", action="store_true", help="refresh generated claim documentation")
+    mode.add_argument("--reverse", action="store_true", help="trace public callers with Dylint")
+    group.add_argument("--only", default="", help="source path prefix for --reverse")
+    group.add_argument("--public", action="store_true", help="require public entrypoints")
     args = parser.parse_args(sys.argv[2:] if sys.argv[1:2] == ["lawful"] else None)
+    if args.action != "coverage" and (args.check or args.write or args.reverse or args.only or args.public):
+        parser.error("coverage options require the coverage command")
+    if args.only and not args.reverse:
+        parser.error("--only requires --reverse")
+    if args.action == "coverage" and (args.json or (args.reverse and args.public)):
+        parser.error("coverage writes reports to disk and --reverse is separate from --public")
     global VERBOSE, LOG
     VERBOSE = args.verbose
     metadata = json.loads(run(Path.cwd(), "cargo", "metadata", "--locked", "--no-deps",
                               "--format-version", "1", capture=True))
     root = Path(metadata["workspace_root"])
+    workspace_flags(root)
     cfg = (resolve(root, metadata, with_models(config(root), args.models))
            if args.action != "init" else None)
     out = (args.output_dir or Path(metadata["target_directory"]) / "lawful").resolve()
@@ -2208,6 +2334,13 @@ def main():
         if args.action == "init":
             init(root, out, metadata, args.package, artifacts, args.claims_module, args.models)
             status("Finished", f"init (log: {LOG})")
+            return
+        if args.action == "coverage":
+            result = pipeline("coverage", root, out, cfg, args.package, metadata, artifacts,
+                              args.claims_module)
+            if not result["extracted"]:
+                raise ValueError("missing or stale extraction: rerun extract")
+            coverage(root, out, cfg, metadata, result["packages"], args)
             return
         result = pipeline(args.action, root, out, cfg, args.package, metadata, artifacts,
                           args.claims_module)

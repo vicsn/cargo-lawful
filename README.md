@@ -105,6 +105,7 @@ fails the command. `Check.lean` states all this precisely.
   one per contract, tried with [`lawful_auto`](#automation); it adds the goals of new contracts
   to an existing `Contracts.lean`.
 * `prove` builds the proofs against the fresh extraction ([What Lean checks](#what-lean-checks)).
+* `coverage` reports [claim coverage](#claim-coverage) from a current extraction.
 * `status` reports whether the extraction and the proofs are current.
 * `check` runs `track-claims`, `extract` and `prove` in order and stops on the first
   failure.
@@ -129,6 +130,37 @@ the `unexpected_cfgs` lint with `check-cfg = ["cfg(lawful)"]`. It also caps lint
 (`--cap-lints warn`), so that a workspace that denies warnings, such as code only the proofs use,
 still extracts.
 
+## Claim coverage
+
+After `check` or `track-claims` and `extract`, run `cargo lawful coverage`. It traces each
+tracked claim through the extracted functions and counts distinct source lines per claim.
+The report separates the statement, model and harness under `formal/` from production code.
+It measures which functions a claim reaches. It does not establish that the claim was proved.
+Use `-p PACKAGE` to select a package. Reports and traces live under `target/lawful/coverage`.
+
+* `--write` updates generated Rust doc comments. Refresh the extraction after source changes.
+* `--check` rejects stale comments.
+* `--public` requires each claim to reach a public API through its statement or harness.
+  A `[coverage]` table enables this by default. Rustdoc supplies the public API.
+* `--reverse` uses cargo-dylint and the toolchain in `coverage/callgraph/rust-toolchain`
+  to report which public functions can reach covered code. Trait dispatch is an upper
+  bound. Use `--only src/path/` to restrict the report to a source prefix.
+
+All keys below are optional. Paths are relative to the workspace.
+
+```toml
+[coverage]
+packages = ["other-library"] # additional workspace libraries to document
+exceptions = "formal/public-exceptions.txt"
+refinements = "formal/public-refinements.txt"
+```
+
+Each non-comment line in the exceptions file contains a fully qualified Rust claims module,
+a claim name and a reason. Each refinement line contains the module, a refinement claim,
+a model function path and a public function as displayed by the report, separated by spaces.
+The refinement must reach both functions. Other claims in that module reaching the model
+function then receive credit for the public function through that refinement.
+
 ## Configuration
 
 What cargo lawful can derive and what needs no review lives in its output directory
@@ -138,7 +170,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.16.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.17.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -368,7 +400,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.16.0"
+version = "0.17.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

@@ -53,6 +53,25 @@ class AeneasBackend(unittest.TestCase):
             self.assertIn("Proved claim parent::formal::claims::flip_twice", result.stderr)
             self.assertIn("Proved claim child::formal::claims::toggle_flips", result.stderr)
 
+    def test_claim_coverage(self):
+        with workspace_of(FIXTURE) as root:
+            for action in ("track-claims", "extract"):
+                result = lawful(root, action)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            result = lawful(root, "coverage")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("all 2 claims", result.stdout)
+            result = lawful(root, "coverage", "-p", "parent", "--check")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("stale doc comments", result.stdout)
+            result = lawful(root, "coverage", "-p", "parent", "--write")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("/// Depends ", (root / "parent/src/formal/claims.rs").read_text())
+            self.assertNotIn("/// Depends ", (root / "child/src/formal/claims.rs").read_text())
+            result = lawful(root, "coverage")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("rerun track-claims", result.stderr)
+
     def test_discovers_the_implementation_and_the_claims(self):
         with workspace_of(FIXTURE) as root:
             result = lawful(root, "track-claims", "--json")
