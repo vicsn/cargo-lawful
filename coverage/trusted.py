@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Report how much of the code each formal claim runs is trusted and how much is production.
+"""Report how much of the code each formal claim runs is formal code and how much is production.
 
 Inputs:
   --claims    TARGET=TSV pairs: the #claim_coverage output of the claims module TARGET, which lists
               every extracted function each claim reaches, the claim itself included
 
-A claim runs the source lines of every function it reaches. A line is trusted if it lies in a
+A claim runs the source lines of every function it reaches. A line is formal if it lies in a
 formal module (formal.rs or formal/), which an auditor reads rather than Lean proves about, and
-production otherwise. Trusted lines are split by the role of their file:
+production otherwise. A claim about a model runs formal code alone; public.py says how the model is
+linked to production. Formal lines are split by the role of their file:
   statement   claims.rs and the rest of claims/ (inputs, terms): what the claim says
   attacker    claims/attacker.rs: what the adversary controls
   model       environment/model and the shared hash model: what production does not compute
@@ -20,7 +21,7 @@ from /rustc) count as neither. Lines are counted once per claim, so a loop that 
 as a function of its own does not count twice.
 
 Without a flag the script prints one row per claim. With --write it sets the last line of each
-claim's doc comment to the percentage of trusted lines; with --check it fails if any such line
+claim's doc comment to the percentage of formal lines; with --check it fails if any such line
 is missing or differs.
 """
 
@@ -31,7 +32,8 @@ import re
 import sys
 
 ROOT = os.getcwd()
-MARKER = re.compile(r"^(\s*)/// Depends \d+% on trusted code")
+# "trusted" is the wording of the versions before 0.19.0, which --write replaces.
+MARKER = re.compile(r"^(\s*)/// Depends \d+% on (trusted|formal) code")
 ROLES = ("statement", "attacker", "model", "harness", "extract", "other")
 GROUPS = {
     "statement": ("statement",),
@@ -123,7 +125,7 @@ def doc_line(indent, lines):
     shares = percents([*groups, lines["production"]])
     total = sum(groups) + lines["production"]
     split = ", ".join(f"{name} {p}%" for name, p in zip(GROUPS, shares))
-    return f"{indent}/// Depends {sum(shares[:-1])}% on trusted code ({split}) of {total} lines.\n"
+    return f"{indent}/// Depends {sum(shares[:-1])}% on formal code ({split}) of {total} lines.\n"
 
 
 def update(path, claim, lines, write):
@@ -163,7 +165,7 @@ def main():
     spans = lines_by_claim(args.claims)
     stale = []
     columns = (*ROLES, "production", "outside")
-    print("Source lines each claim runs, by role; % is the trusted share of the repository's lines.")
+    print("Source lines each claim runs, by role; % is the formal share of the repository's lines.")
     print(f"{'claim':<42}" + "".join(f" {c[:10]:>10}" for c in columns) + f" {'%':>6}  file")
     totals = collections.Counter()
     for (path, claim), files in sorted(spans.items()):

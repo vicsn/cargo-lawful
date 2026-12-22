@@ -153,6 +153,7 @@ All keys below are optional. Paths are relative to the workspace.
 packages = ["other-library"] # additional workspace libraries to document
 exceptions = "formal/public-exceptions.txt"
 refinements = "formal/public-refinements.txt"
+models = "formal/public-models.txt"
 ```
 
 Each non-comment line in the exceptions file contains a fully qualified Rust claims module,
@@ -161,6 +162,23 @@ a model function path and a public function as displayed by the report, separate
 The public function comes last and may hold spaces, as `<Type as Trait>::method` does.
 The refinement must reach both functions. Other claims in that module reaching the model
 function then receive credit for the public function through that refinement.
+
+Each line of the models file contains the module, a function of a model and what it stands for: a
+public function that only tests compare it with, `-` if it stands for none, or `helper` if it is a
+part of a model. Coverage fails if formal code calls a function of a model's file that neither the
+refinements nor the models file lists. That a test exists is for a reviewer to check.
+
+`--write` ends the doc comment of each claim with two lines:
+
+```rust
+/// Link to production: `Scheme::check` proved (`check_matches_rules`); `Scheme::decode` TESTED ONLY.
+/// Depends 100% on formal code (statement 4%, assumptions 22%, plumbing 74%) of 681 lines.
+```
+
+The first says how the claim reaches each public function: it `calls` it, or it runs a model that a
+refinement claim `proved` to match it, that is `TESTED ONLY`, or that is `MODEL ONLY`. The second
+says how much of what the claim runs is formal code, which an auditor reads. A claim about a model
+depends on formal code alone, whether the model is linked to production or not.
 
 ## Configuration
 
@@ -171,7 +189,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.18.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.19.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -401,7 +419,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.18.0"
+version = "0.19.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

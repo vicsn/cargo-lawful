@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that every formal claim calls a public library function of production.
+"""Report how every formal claim is linked to the public library functions of production.
 
 Inputs:
   --claims       TARGET=TSV pairs: the #claim_coverage output of the claims module TARGET, which lists
@@ -8,6 +8,7 @@ Inputs:
   --exceptions   the claims allowed to call no public library function
   --refinements  optional proven refinement bridges linking a formal model function to a public
                  library function
+  --models       optional: the other functions of the files that hold a model, and what they stand for
 
 A claim's production frontier is what the claim and its plumbing reach first outside the formal
 modules: starting from the claim, the walk goes through every function defined in a formal module
@@ -27,12 +28,26 @@ A claim passes if its frontier holds a public library function (directly or thro
 refinement bridge in --refinements). A claim that does not is an error unless the exceptions file
 lists it. A listed exception that passes or does not exist is an error too.
 
-With --write, the script writes a generated `/// Public entrypoint: ...` line into each claim's
-doc comment (immediately before `/// Depends ...`, matching trusted.py). With --check, it fails
-if any claim's `/// Public entrypoint:` line is missing or stale.
+A claim may also run a model of a public function that no claim proves to match it. Each line of the
+models file names such a function of a formal module and what it stands for:
+  a public library function   only tests compare the two
+  -                           the model stands for no public function
+  helper                      it is part of a model, and does not stand for production on its own
+Models are found by a walk like the frontier's, which goes through every formal function and stops
+at a model of a public function, as what that model calls is its own business. A model file is one
+that holds a function of the refinements, or one that the models file links. Every function of a
+model file that formal code of another file calls has to be in one of the two lists, so that a new
+model cannot go unnoticed. The script cannot tell whether a test compares the two: a reviewer has to.
 
-The script prints, for every claim, the public library functions its frontier holds, and writes
-the same as TSV with --tsv.
+With --write, the script writes a generated `/// Link to production: ...` line into each claim's
+doc comment (immediately before `/// Depends ...`, matching trusted.py). With --check, it fails
+if any such line is missing or stale. The line has up to four parts:
+  calls F                     the claim runs production's F
+  F proved (C)                the claim runs a model that the refinement claim C proves to match F
+  F TESTED ONLY               the claim runs a model that only tests compare with F
+  M MODEL ONLY                the claim runs the model M, which stands for no public function
+
+The script prints the same for every claim, and writes it as TSV with --tsv.
 """
 
 import argparse
@@ -53,7 +68,8 @@ from trusted import GROUPS, MARKER as DEPENDS_MARKER, ROOT, is_formal, repo_path
 
 # The roles whose functions the walk to the frontier neither enters nor counts.
 ASSUMPTIONS = GROUPS["assumptions"]
-ENTRYPOINT_MARKER = re.compile(r"^(\s*)/// Public entrypoint:")
+# The second alternative is the line of the versions before 0.19.0, which --write replaces.
+LINK_MARKER = re.compile(r"^(\s*)/// (Link to production|Public entrypoint):")
 
 
 @functools.cache
@@ -233,24 +249,62 @@ def frontier(root, reached):
     return out
 
 
-def doc_line(indent, found, reason):
-    """The generated `/// Public entrypoint: ...` line for a claim."""
-    if found:
-        items = []
-        for entry in sorted(found):
-            if " (via " in entry and entry.endswith(")"):
-                pub, ref = entry[:-1].split(" (via ", 1)
-                items.append(f"`{pub}` (via `{ref}`)")
-            else:
-                items.append(f"`{entry}`")
-        return f"{indent}/// Public entrypoint: {', '.join(items)}.\n"
+def models_run(root, reached, known):
+    """The names in `known` of the model functions that `root` runs. The walk goes through every
+    formal function, and stops at one that `known` maps to a public function."""
+    seen, stack, out = {root}, [root], set()
+    while stack:
+        for callee in reached[stack.pop()][4]:
+            if callee in seen:
+                continue
+            seen.add(callee)
+            path = reached[callee][1]
+            if not path or not is_formal(path):
+                continue
+            name = "::".join(strip(reached[callee][0]))
+            if name in known:
+                out.add(name)
+                if known[name]:
+                    continue
+            stack.append(callee)
+    return out
+
+
+def undeclared(reached, files, declared):
+    """The functions of the model files `files` that formal code of another file calls and that are
+    not in `declared`. Types, constants and trait implementations stand for no function."""
+    out = set()
+    for _, path, _, _, calls in reached.values():
+        if not path or not is_formal(path):
+            continue
+        for callee in calls:
+            rust, file = reached[callee][:2]
+            name = "::".join(strip(rust))
+            if (file in files and file != path and "{impl" not in rust
+                    and not name.split("::")[-1][:1].isupper() and name not in declared):
+                out.add(name)
+    return out
+
+
+def link(direct, proved, tested, unlinked, reason):
+    """The text that says how a claim is linked to production."""
+    parts = []
+    if direct:
+        parts.append("calls " + ", ".join(f"`{f}`" for f in sorted(direct)))
+    if proved:
+        parts.append(", ".join(f"`{f}` proved (" + ", ".join(f"`{c}`" for c in sorted(proved[f]))
+                               + ")" for f in sorted(proved)))
+    if tested:
+        parts.append(", ".join(f"`{f}`" for f in sorted(tested)) + " TESTED ONLY")
+    if unlinked:
+        parts.append(", ".join(f"`{m.split('::')[-1]}`" for m in sorted(unlinked)) + " MODEL ONLY")
     if reason is not None:
-        return f"{indent}/// Public entrypoint: none ({reason}).\n"
-    return f"{indent}/// Public entrypoint: none.\n"
+        parts.append(f"no proved link ({reason})")
+    return "; ".join(parts)
 
 
-def update(path, claim, found, reason, write):
-    """Set the claim's `/// Public entrypoint:` doc line; returns whether it already matched."""
+def update(path, claim, text_of_link, write):
+    """Set the claim's `/// Link to production:` doc line; returns whether it already matched."""
     full = os.path.join(ROOT, path)
     text = open(full).readlines()
     sig = re.compile(rf"^\s*(pub(\([^)]*\))?\s+)?fn {re.escape(claim)}\b")
@@ -267,10 +321,10 @@ def update(path, claim, found, reason, write):
     if start == end:
         sys.exit(f"{path}: {claim} has no doc comment")
     indent = re.match(r"^\s*", text[end - 1]).group(0)
-    line = doc_line(indent, found, reason)
+    line = f"{indent}/// Link to production: {text_of_link}.\n"
     # Place before `/// Depends ...` if present, otherwise at the end of the doc comment.
     insert_at = end - 1 if DEPENDS_MARKER.match(text[end - 1]) else end
-    existing = [i for i in range(start, insert_at) if ENTRYPOINT_MARKER.match(text[i])]
+    existing = [i for i in range(start, insert_at) if LINK_MARKER.match(text[i])]
     if existing:
         ep_start = existing[0]
         if ep_start == insert_at - 1 and text[ep_start] == line:
@@ -315,6 +369,24 @@ def read_refinements(path):
     return out
 
 
+def read_models(path):
+    """(target, model function) -> what it stands for, from the lines `target model public|-|helper`."""
+    out = {}
+    if not path:
+        return out
+    for number, line in enumerate(open(path), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 2)
+        if len(parts) != 3:
+            sys.exit(f"{path}:{number}: expected 'target model_function public_function|-|helper'")
+        if (parts[0], parts[1]) in out:
+            sys.exit(f"{path}:{number}: {parts[1]} is listed twice")
+        out[(parts[0], parts[1])] = parts[2]
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--claims", nargs="+", required=True, metavar="TARGET=TSV")
@@ -322,10 +394,11 @@ def main():
     parser.add_argument("--exceptions")
     parser.add_argument("--partial", action="store_true")
     parser.add_argument("--refinements", help="proven refinement bridges linking model functions to public functions")
-    parser.add_argument("--tsv", help="write each claim's public functions here")
+    parser.add_argument("--models", help="the model functions that no refinement links, and what they stand for")
+    parser.add_argument("--tsv", help="write each claim's link to production here")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--write", action="store_true", help="update each claim's Public entrypoint doc line")
-    mode.add_argument("--check", action="store_true", help="fail if any claim's Public entrypoint doc line is stale")
+    mode.add_argument("--write", action="store_true", help="update each claim's Link to production doc line")
+    mode.add_argument("--check", action="store_true", help="fail if any claim's Link to production doc line is stale")
     args = parser.parse_args()
 
     public = {}
@@ -335,10 +408,12 @@ def main():
     claims = read_claims(args.claims)
     exceptions = read_exceptions(args.exceptions) if args.exceptions else {}
     refinements = read_refinements(args.refinements)
+    models = read_models(args.models)
     if args.partial:
         modules = {pair.split("=", 1)[0] for pair in args.claims}
         exceptions = {key: reason for key, reason in exceptions.items() if key[0] in modules}
         refinements = [row for row in refinements if row[0] in modules]
+        models = {key: stands for key, stands in models.items() if key[0] in modules}
     errors, rows = [], []
 
     direct_public = {}
@@ -374,39 +449,78 @@ def main():
             continue
         bridges[target][model_fn].append((pub_display, ref_claim))
 
-    print("Public library functions each claim calls first, past the formal modules.")
+    displays = {name for crate in public.values() for fns in crate.functions.values()
+                for *_, name in fns}
+    targets = {target for target, _ in claims}
+    for target in sorted({target for target, _ in models} - targets):
+        errors.append(f"{target}: the models file names it, but it has no claims")
+    known, files = {}, {}
+    for target in targets:
+        listed = {model: stands for (module, model), stands in models.items() if module == target}
+        both = sorted(set(listed) & set(bridges[target]))
+        errors.extend(f"{target}: {model} is both a refinement bridge and in the models file" for model in both)
+        for model, stands in sorted(listed.items()):
+            if stands not in ("-", "helper") and stands not in displays:
+                errors.append(f"{target}: {model} stands for {stands}, which is no public library function")
+        # What each model function stands for: True for a public function.
+        known[target] = {model: True for model in bridges[target]}
+        known[target].update({model: stands != "-" for model, stands in listed.items() if stands != "helper"})
+        paths = collections.defaultdict(set)
+        for (module, _), (_, _, reached) in claims.items():
+            if module == target:
+                for rust, path, *_ in reached.values():
+                    paths["::".join(strip(rust))].add(path)
+        errors.extend(f"{target}: the models file lists {model}, which no claim reaches"
+                      for model in sorted(set(listed) - set(paths)))
+        files[target] = {path for model in known[target] for path in paths.get(model, ()) if path}
+        declared, missing = set(bridges[target]) | set(listed), set()
+        for (module, _), (_, _, reached) in claims.items():
+            if module == target:
+                missing |= undeclared(reached, files[target], declared)
+        errors.extend(f"{target}: claims run {model} of a model file, which neither the refinements nor "
+                      "the models file lists" for model in sorted(missing))
+
+    print("How each claim is linked to the public library functions of production.")
+    kinds = collections.Counter()
     for (target, claim), (path, root, reached) in sorted(claims.items()):
-        found = set(direct_public[(target, claim)])
-        if not found and target in bridges:
-            for function in reached.values():
-                for pub_display, ref_claim in bridges[target].get("::".join(strip(function[0])), ()):
-                    found.add(f"{pub_display} (via {ref_claim})")
+        direct = direct_public[(target, claim)]
+        proved, tested, unlinked = collections.defaultdict(set), set(), set()
+        for model in models_run(root, reached, known[target]):
+            if model in bridges[target]:
+                for pub_display, ref_claim in bridges[target][model]:
+                    # A claim that calls the function itself needs no refinement to reach it.
+                    if pub_display not in direct:
+                        proved[pub_display].add(ref_claim)
+            elif known[target][model]:
+                tested.add(models[(target, model)])
+            else:
+                unlinked.add(model)
         reason = exceptions.get((target, claim))
-        if found:
-            result = ", ".join(sorted(found))
+        kinds["call" if direct else "proved" if proved else "none"] += 1
+        kinds["tested"] += bool(tested)
+        result = link(direct, proved, tested, unlinked, reason)
+        if direct or proved:
             if reason is not None:
-                errors.append(f"{target} {claim}: listed as an exception, but calls {result}")
+                errors.append(f"{target} {claim}: listed as an exception, but {result}")
         elif reason is None:
-            result = "NONE"
-            errors.append(f"{target} {claim}: calls no public library function; frontier: "
+            errors.append(f"{target} {claim}: neither calls a public library function nor runs a model "
+                          "proved to match one; frontier: "
                           + ", ".join(sorted(f[0] for f in frontier(root, reached))))
-        else:
-            result = f"exception: {reason}"
-        if (args.write or args.check) and (found or reason is not None):
-            if not update(path, claim, found, reason, args.write):
+        if (args.write or args.check) and result:
+            if not update(path, claim, result, args.write):
                 if args.check:
-                    errors.append(f"{target} {claim}: stale Public entrypoint doc line in {path} (run cargo lawful coverage --write)")
-        rows.append((target, claim, result))
-        print(f"{target:<13} {claim:<42} {'exception' if reason and not found else result}")
+                    errors.append(f"{target} {claim}: stale Link to production doc line in {path} (run cargo lawful coverage --write)")
+        rows.append((target, claim, result or "NONE"))
+        print(f"{target:<13} {claim:<42} {result or 'NONE'}")
     for target, claim in sorted(set(exceptions) - set(claims)):
         errors.append(f"{target} {claim}: listed as an exception, but there is no such claim")
     if args.tsv:
         with open(args.tsv, "w") as out:
             for row in rows:
                 out.write("\t".join(row) + "\n")
-    calling = sum(1 for row in rows if not row[2].startswith(("exception", "NONE")))
-    print(f"{len(rows)} claims: {calling} call a public library function, "
-          f"{len(rows) - calling} do not")
+    print(f"{len(rows)} claims: {kinds['call']} call a public library function, {kinds['proved']} run "
+          f"only models of which one is proved to match one, {kinds['none']} do neither; {kinds['tested']} run a "
+          "model that is only tested")
     for error in errors:
         print(f"error: {error}")
     return 1 if errors else 0

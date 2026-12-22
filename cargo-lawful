@@ -24,7 +24,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.18.0"
+VERSION = "0.19.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts", "coverage"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -236,11 +236,11 @@ def config(root):
         raise ValueError(f"{CONFIG} names cargo lawful version {cfg.get('version')!r}, "
                          f"this is {VERSION}: set version = \"{VERSION}\" or use that version")
     coverage = cfg.get("coverage", {})
-    if (not isinstance(coverage, dict) or set(coverage) - {"packages", "exceptions", "refinements"}
+    if (not isinstance(coverage, dict) or set(coverage) - {"packages", "exceptions", "refinements", "models"}
             or not isinstance(coverage.get("packages", []), list)
             or not all(isinstance(p, str) for p in coverage.get("packages", []))
-            or not all(isinstance(coverage.get(k, ""), str) for k in ("exceptions", "refinements"))):
-        raise ValueError(f"{CONFIG}: [coverage] accepts packages (a list), exceptions and refinements (paths)")
+            or not all(isinstance(coverage.get(k, ""), str) for k in ("exceptions", "refinements", "models"))):
+        raise ValueError(f"{CONFIG}: [coverage] accepts packages (a list), exceptions, refinements and models (paths)")
     cfg.setdefault("backend", "aeneas")
     if cfg["backend"] not in BACKENDS:
         raise ValueError(f"{CONFIG}: backend must be one of {list(BACKENDS)}")
@@ -2252,7 +2252,7 @@ def coverage(root, out, cfg, metadata, entries, args):
         RUSTC_BOOTSTRAP=",".join(p["crate"] for p in libs))
     rustdoc = {p["crate"]: docs / "doc" / f"{p['crate']}.json" for p in libs}
     if not args.reverse:
-        policy = [arg for k in ("exceptions", "refinements") if k in options
+        policy = [arg for k in ("exceptions", "refinements", "models") if k in options
                   for arg in ("--" + k, root / options[k])]
         report("public.py", "--claims", *pairs, "--rustdoc", *rustdoc.values(),
                "--tsv", dest / "public.tsv", *policy, *mode,
