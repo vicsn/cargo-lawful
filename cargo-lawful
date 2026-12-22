@@ -719,7 +719,7 @@ def extract(root, out, cfg, package, entry, derived=()):
                 text = re.sub(r"^-- This is a template file: .*$",
                               "-- Written by cargo lawful from the template of Aeneas: each axiom is an opaque constant.",
                               text, flags=re.M)
-                text = re.sub(r"^axiom( |$)", r"opaque\1", text, flags=re.M)
+                text = re.sub(r"^axiom( |$)", r"noncomputable opaque\1", text, flags=re.M)
                 (target / f"{name}.lean").write_text(text)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
