@@ -52,6 +52,38 @@ class Defaults(unittest.TestCase):
         self.assertIsNone(cfg["models"])
 
 
+class Parts(unittest.TestCase):
+    PART = '[package.a-b.part.tables]\nclaims = ["tables::claims"]\ncharon = ["--inline=a_b::f"]\n'
+
+    def config(self, text):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "lawful.toml").write_text(f'version = "{lawful.VERSION}"\n{text}')
+            return lawful.config(Path(root))
+
+    def entry(self, *modules):
+        return dict(package="a-b", cargo="a-b", lib="AB", impls=[], contracts=[],
+                    claims=[dict(module=m) for m in modules])
+
+    def test_options_are_apart(self):
+        cfg = self.config('charon = ["--x"]\n[package.a-b]\ncharon = ["--y"]\nfeatures = ["f"]\n' + self.PART)
+        self.assertEqual(lawful.package_cfg(cfg, "a-b")["charon"], ["--x", "--y"])
+        part = lawful.package_cfg(cfg, "a-b.tables")
+        self.assertEqual((part["charon"], part["features"]), (["--x", "--inline=a_b::f"], ["f"]))
+
+    def test_split(self):
+        cfg = self.config(self.PART)
+        whole, part = lawful.split_parts(cfg, self.entry("a_b::claims", "a_b::tables::claims"))
+        self.assertEqual([m["module"] for m in whole["claims"]], ["a_b::claims"])
+        self.assertEqual((part["package"], part["lib"], part["cargo"]), ("a-b.tables", "ABTables", "a-b"))
+        self.assertEqual([m["module"] for m in part["claims"]], ["a_b::tables::claims"])
+
+    def test_part_without_claims_fails(self):
+        with self.assertRaisesRegex(ValueError, "hold no claim"):
+            lawful.split_parts(self.config(self.PART), self.entry("a_b::claims"))
+        with self.assertRaisesRegex(ValueError, "must set claims"):
+            self.config('[package.a-b.part.tables]\ncharon = []\n')
+
+
 class Names(unittest.TestCase):
     def test_law_includes(self):
         entry = dict(crate="child", impls=[

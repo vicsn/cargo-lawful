@@ -22,6 +22,21 @@ recognise as a function into `Result` only drops a hypothesis, which makes the s
 stronger. `claim% c` writes the statement for a `holds` theorem; the check computes it again, so
 `claim%` need not be trusted.
 
+## Assumed traits
+
+That every function of an implementation returns on every input is often false: a function may panic
+outside its domain, and a claim about every such implementation then says nothing of the real one.
+A trait whose name starts with `Assumed` states instead what the claims assume. For an argument that
+implements it, the hypotheses are its laws (defined below) and that its constants and those of its
+parent and associated traits return, as a Rust constant that panics does not compile. They grant nothing
+else about its functions, or about those of the traits it requires:
+
+> For each law `law` of the assumed trait `T` and all arguments of the law, under the hypotheses for
+> those among them whose type is a structure: `T.law.default` applied to the implementation and the
+> arguments returns `ok true`.
+
+Nothing here checks that an implementation satisfies the laws: a claim about it should say so.
+
 ## Laws of trait implementations
 
 A lawful trait is a Rust trait whose name starts with `Lawful`, extracted to a structure. Its
@@ -54,31 +69,78 @@ def resultOf? (ty : Expr) : MetaM (Option Expr) := do
   let ty ← whnfR ty
   if ty.isAppOfArity ``Aeneas.Std.Result 1 then return some ty.appArg! else return none
 
+/-- Whether the name of the structure `T` starts with `pre`. -/
+def hasPrefix (env : Environment) (pre : String) (T : Name) : Bool :=
+  match T with
+  | .str _ last => isStructure env T && last.startsWith pre
+  | _ => false
+
+/-- Whether the name of the structure `T` says it is a lawful trait. -/
+def isLawfulName (env : Environment) (T : Name) : Bool := hasPrefix env "Lawful" T
+
+/-- Whether the name of the structure `T` says it is an assumed trait. -/
+def isAssumedName (env : Environment) (T : Name) : Bool := hasPrefix env "Assumed" T
+
+/-- Whether the default of another provided method of a lawful or an assumed trait calls the method
+`law` of the trait `T`. -/
+def isCalled (env : Environment) (T law : Name) : Bool :=
+  env.constants.fold (init := false) fun acc n info =>
+    acc || match n with
+      | .str (.str U other) "default" =>
+        (U != T || other != law.toString) && (isLawfulName env U || isAssumedName env U)
+          && info.value?.any (·.getUsedConstantsAsSet.contains (T ++ law))
+      | _ => false
+
+/-- The laws of the trait `T`: its methods that have a default `T.law.default` returning
+`Result Bool`, and that the default of no other method of such a trait calls. -/
+def laws (T : Name) : MetaM (Array Name) := do
+  let env ← getEnv
+  (getStructureFields env T).filterM fun law => do
+    let some default := env.find? (T ++ law ++ `default) | return false
+    if isCalled env T law then return false
+    forallTelescope default.type fun _ body =>
+      return (← resultOf? body) == some (Lean.mkConst ``Bool)
+
+mutual
+
 /-- For an argument `x` whose type is a structure: for each field that is a function into
 `Result`, the hypothesis that it returns `ok` on every input, stated as the spec
 `∀ inputs, f inputs ⦃ _ => True ⦄`, and the same for each field that is itself a structure (the
-implementation of a parent or associated trait). -/
-partial def returns (x : Expr) : MetaM (Array Expr) := do
+implementation of a parent or associated trait). With `constants`, only for the fields without
+inputs. If the structure is an assumed trait, its laws instead, and its constants. -/
+partial def returns (x : Expr) (constants := false) : MetaM (Array Expr) := do
   let .const S _ := (← whnfR (← inferType x)).getAppFn | return #[]
   let env ← getEnv
   unless isStructure env S do return #[]
+  let assumed := isAssumedName env S
   let mut hyps := #[]
   for field in getStructureFields env S do
     let f ← mkProjection x field
     let hyp? ← forallTelescope (← inferType f) fun inputs body => do
       let some α ← resultOf? body | return none
+      if (constants || assumed) && !inputs.isEmpty then return some none
       let post := mkLambda `_ .default α (mkConst ``True)
-      return some (← mkForallFVars inputs
-        (← mkAppOptM ``Aeneas.Std.WP.spec #[α, mkAppN f inputs, post]))
-    if let some hyp := hyp? then hyps := hyps.push hyp else hyps := hyps ++ (← returns f)
+      return some (some (← mkForallFVars inputs
+        (← mkAppOptM ``Aeneas.Std.WP.spec #[α, mkAppN f inputs, post])))
+    match hyp? with
+    | some (some hyp) => hyps := hyps.push hyp
+    | some none => pure ()
+    | none => hyps := hyps ++ (← returns f (constants || assumed))
+  if assumed && !constants then
+    for law in ← laws S do
+      let run ← mkAppM (S ++ law ++ `default) #[x]
+      hyps := hyps.push (← forallTelescope (← inferType run) fun args _ =>
+        holdsFor args (mkAppN run args))
   return hyps
 
 /-- For all `args`: if the trait implementations among them return, then `run` is `ok true`. -/
-def holdsFor (args : Array Expr) (run : Expr) : MetaM Expr := do
+partial def holdsFor (args : Array Expr) (run : Expr) : MetaM Expr := do
   let hyps ← args.foldlM (fun hyps x => return hyps ++ (← returns x)) #[]
   let isTrue ← mkEq run
     (← mkAppOptM ``Aeneas.Std.Result.ok #[mkConst ``Bool, mkConst ``Bool.true])
   mkForallFVars args (← hyps.foldrM (fun h acc => mkArrow h acc) isTrue)
+
+end
 
 /-- The statement of the claim `c`, over the universe parameters of `c`. -/
 def statement (c : Name) : MetaM Expr := do
@@ -145,32 +207,6 @@ def lawfulTrait? (inst : Name) : MetaM (Option Name) := do
     let .const T _ := (← whnfR body).getAppFn | return none
     let .str _ last := T | return none
     return if isStructure env T && last.startsWith "Lawful" then some T else none
-
-/-- Whether the name of the structure `T` says it is a lawful trait. -/
-def isLawfulName (env : Environment) (T : Name) : Bool :=
-  match T with
-  | .str _ last => isStructure env T && last.startsWith "Lawful"
-  | _ => false
-
-/-- Whether the default of another provided method of a lawful trait calls the method `law` of
-the trait `T`. -/
-def isCalled (env : Environment) (T law : Name) : Bool :=
-  env.constants.fold (init := false) fun acc n info =>
-    acc || match n with
-      | .str (.str U other) "default" =>
-        (U != T || other != law.toString) && isLawfulName env U
-          && info.value?.any (·.getUsedConstantsAsSet.contains (T ++ law))
-      | _ => false
-
-/-- The laws of the trait `T`: its methods that have a default `T.law.default` returning
-`Result Bool`, and that the default of no other method of a lawful trait calls. -/
-def laws (T : Name) : MetaM (Array Name) := do
-  let env ← getEnv
-  (getStructureFields env T).filterM fun law => do
-    let some default := env.find? (T ++ law ++ `default) | return false
-    if isCalled env T law then return false
-    forallTelescope default.type fun _ body =>
-      return (← resultOf? body) == some (Lean.mkConst ``Bool)
 
 /-- The statement of the law `law` for the implementation `inst`, over the universe parameters
 of `inst`. Fails if `inst` does not use the trait's default for the law. -/

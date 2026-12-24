@@ -64,4 +64,42 @@ end bogus
 #guard_msgs in
 #check_claims CheckTest.bogus
 
+/-- A trait whose `half` panics on an odd number, and what the claims assume of it. -/
+structure AssumedHalves (α : Type) where
+  parentInst : Parent α
+  LIMIT : Result Nat
+  half : α → Result α
+  even : α → Result Bool
+  halves : α → Result Bool
+
+def AssumedHalves.halves.default {α : Type} (H : AssumedHalves α) (x : α) : Result Bool := do
+  let even ← H.even x
+  if even then do
+    let _ ← H.half x
+    ok true
+  else ok true
+
+namespace assumed
+
+def claim {α : Type} (H : AssumedHalves α) (x : α) : Result Bool :=
+  AssumedHalves.halves.default H x
+
+/-- The statement grants the constant and the law, and not that `half`, `even` or `get` returns. -/
+example : (claim% claim) = ∀ {α : Type} (H : AssumedHalves α) (x : α),
+    H.LIMIT ⦃ _ => True ⦄ → (∀ x, AssumedHalves.halves.default H x = ok true) →
+      claim H x = ok true := rfl
+
+theorem claim.holds : claim% claim := by
+  intro α H x _ law
+  exact law x
+
+end assumed
+
+/--
+info: checked the claims [claim]
+of CheckTest.assumed
+-/
+#guard_msgs in
+#check_claims CheckTest.assumed
+
 end CheckTest

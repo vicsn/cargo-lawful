@@ -24,12 +24,15 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts", "coverage"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
 # features instead of the workspace's.
 PACKAGE_KEYS = {"charon", "aeneas", "features"}
+# What a table [package.<name>.part.<part>] sets: the modules of claims, by the end of their path, that
+# are extracted apart from the package's others, and the options for them, used instead of the package's.
+PART_KEYS = {"claims", "charon", "aeneas"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
 BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production
@@ -259,8 +262,15 @@ def config(root):
         raise ValueError(f"{CONFIG}: artifacts must be the path of the directory of the proofs")
     tables = cfg.setdefault("package", {})
     for name, table in tables.items():
-        if not isinstance(table, dict) or set(table) - PACKAGE_KEYS:
-            raise ValueError(f"{CONFIG}: [package.{name}] may set only {sorted(PACKAGE_KEYS)}")
+        if not isinstance(table, dict) or set(table) - PACKAGE_KEYS - {"part"}:
+            raise ValueError(f"{CONFIG}: [package.{name}] may set only {sorted(PACKAGE_KEYS)}, and "
+                             "[package.<name>.part.<part>]")
+        for part, options in table.get("part", {}).items():
+            if (not isinstance(options, dict) or set(options) - PART_KEYS or not options.get("claims")
+                    or not re.fullmatch(r"[a-z][a-z0-9_-]*", part)
+                    or not all(isinstance(a, str) for key in options for a in options[key])):
+                raise ValueError(f"{CONFIG}: [package.{name}.part.{part}] must set claims, and may "
+                                 f"set only {sorted(PART_KEYS)}, all lists of strings")
         if not all(isinstance(a, str) for key in PACKAGE_KEYS for a in table.get(key, [])):
             raise ValueError(f"{CONFIG}: the keys of [package.{name}] are lists of strings")
     # [models] is one model directory, [[models]] a list of them; an empty table names none.
@@ -340,9 +350,13 @@ def resolve(root, metadata, cfg):
 
 
 def package_cfg(cfg, name):
-    """The configuration of one package: the options of Charon and Aeneas of the workspace and of
-    its table [package.<name>], and the features of that table or else of the workspace."""
+    """The configuration of one package, or of its part <name>.<part>: the options of Charon and
+    Aeneas of the workspace and of its table [package.<name>] or [package.<name>.part.<part>], and
+    the features of the package's table or else of the workspace."""
+    name, _, part = name.partition(".")
     table = cfg["package"].get(name, {})
+    if part:
+        table = dict(table, charon=[], aeneas=[]) | table["part"][part]
     return dict(cfg, charon=cfg["charon"] + table.get("charon", []),
                 aeneas=cfg["aeneas"] + table.get("aeneas", []),
                 features=table.get("features", cfg["features"]))
@@ -369,6 +383,24 @@ def capped_rustflags():
     """The flags of rustc under rustdoc and Charon: a workspace that denies warnings, such as the
     dead code that only the proofs use, still compiles."""
     return rustflags("RUSTFLAGS") + " --cap-lints warn"
+
+
+def split_parts(cfg, entry):
+    """The entries of a package: one for each part of lawful.toml, whose modules of claims are
+    extracted and proved apart in the library <Lib><Part>, after the one that keeps the rest."""
+    entries, rest = [], entry["claims"]
+    for part, options in cfg["package"].get(entry["cargo"], {}).get("part", {}).items():
+        mine = [m for m in rest if any(m["module"].endswith("::" + c) for c in options["claims"])]
+        missing = [c for c in options["claims"]
+                   if not any(m["module"].endswith("::" + c) for m in mine)]
+        if missing:
+            raise ValueError(f"[package.{entry['cargo']}.part.{part}] names the modules {missing}, "
+                             "which hold no claim that another part does not have")
+        rest = [m for m in rest if m not in mine]
+        entries.append(dict(entry, package=f"{entry['cargo']}.{part}", lib=entry["lib"] + camel(part),
+                            impls=[], contracts=[], claims=mine))
+    whole = dict(entry, claims=rest)
+    return ([whole] if rest or entry["impls"] else []) + entries
 
 
 def camel(name):
@@ -729,7 +761,7 @@ def extract(root, out, cfg, package, entry, derived=()):
                      progress=progress, span=(0.7, 1.0))
         (out / "aeneas.log").write_text(LAST_OUTPUT)
         generated = stage / lib / "Gen"
-        target = out / "gen" / package["name"]
+        target = out / "gen" / entry["package"]
         if target.exists():
             shutil.rmtree(target)
         target.mkdir(parents=True)
@@ -752,7 +784,7 @@ def extract(root, out, cfg, package, entry, derived=()):
     progress.clear()
     if code:
         raise ValueError(f"Aeneas failed on {package['name']} (exit {code}); see {target}")
-    status("Extracted", package["name"])
+    status("Extracted", entry["package"])
     return fingerprint(target, files(target))
 
 
@@ -1529,7 +1561,8 @@ def derived_key(root, cfg):
     """What the derived options start over on: the options of Charon, the release, features and
     models, Cargo.lock and the version of cargo lawful. They keep up with changes of the sources,
     which only add options, and of -abstract-externals, which only leave opaque what is."""
-    tables = {n: {k: t[k] for k in ("charon", "features") if k in t} for n, t in cfg["package"].items()}
+    tables = {n: {k: t[k] for k in ("charon", "features", "part") if k in t}
+              for n, t in cfg["package"].items()}
     digest = hashlib.sha256(json.dumps([cfg["charon"], cfg["release"], cfg["features"],
                                         cfg["models"], tables, VERSION]).encode())
     digest.update(hashlib.sha256((root / "Cargo.lock").read_bytes()).digest())
@@ -1620,7 +1653,7 @@ def derive_assumptions(root, out, cfg, package, entry):
     cfg = package_cfg(cfg, entry["package"])
     charon, _ = tools_paths(cfg)
     derived = (load(out / "derived.json") or {}).get("charon", {}).get(entry["package"], [])
-    models = build_models(root, out, cfg, entry["package"])
+    models = build_models(root, out, cfg, entry["cargo"])
     skip = STD | {c.replace("-", "_") for c in model_crates(cfg)}
     progress = Progress("Deriving")
     found = set()
@@ -2058,9 +2091,9 @@ def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE, 
     pipeline("track-claims", root, out, bare, selected, metadata, artifacts, claims_module)
     pipeline("extract", root, out, bare, selected, metadata, artifacts)
     manifest = load(out / "manifest.json")["packages"]
-    by_name = {p["name"]: p for p in packages(root, metadata, list(manifest))}
-    patterns = sorted({p for name, entry in manifest.items()
-                       for p in derive_assumptions(root, out, bare, by_name[name], entry)})
+    by_name = {p["name"]: p for p in packages(root, metadata, [e["cargo"] for e in manifest.values()])}
+    patterns = sorted({p for entry in manifest.values()
+                       for p in derive_assumptions(root, out, bare, by_name[entry["cargo"]], entry)})
     before = set(re.findall(r"^\s*\"-abstract-externals\", \"([^\"]+)\"", path.read_text(), re.M))
     write_assumptions(path, cfg, patterns)
     for pattern in patterns:
@@ -2094,10 +2127,11 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
             claims = claim_modules(out, package, claims_module) if cfg["backend"] == "aeneas" else []
             if not impls and not claims:
                 continue
-            entries[package["name"]] = dict(
-                package=package["name"], crate=package["crate"],
+            entry = dict(
+                package=package["name"], cargo=package["name"], crate=package["crate"],
                 manifest=package["manifest_path"], lib=camel(package["crate"]),
                 impls=impls, contracts=contract_paths(out, package), claims=claims)
+            entries.update((e["package"], e) for e in split_parts(cfg, entry))
         if not entries:
             raise ValueError("found no implementation of a Lawful trait and no claim "
                              f"(functions returning bool in a module {claims_module})")
@@ -2109,8 +2143,8 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
             raise ValueError("run cargo lawful track-claims first")
         if manifest["inputs"] != inputs:
             raise ValueError("the source or cargo-lawful changed: rerun track-claims")
-    names = [p["name"] for p in chosen if p["name"] in manifest["packages"]]
-    if selected and len(names) != len(selected):
+    names = [n for p in chosen for n, e in manifest["packages"].items() if e["cargo"] == p["name"]]
+    if selected and len({manifest["packages"][n]["cargo"] for n in names}) != len(set(selected)):
         raise ValueError("a selected package has no tracked lawful implementation or claim: "
                          "rerun track-claims")
     entries = [dict(manifest["packages"][n], proofs=str(artifacts / manifest["packages"][n]["lib"]))
@@ -2161,7 +2195,7 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
                 save(receipt_path, receipt)
                 continue
             receipt["generated"][entry["package"]] = derive_and_extract(
-                root, out, cfg, by_name[entry["package"]], entry)
+                root, out, cfg, by_name[entry["cargo"]], entry)
             save(receipt_path, receipt)
             fresh, trial = not proofs_of(entry).exists(), None
             if entry.get("contracts"):
@@ -2240,7 +2274,7 @@ def coverage(root, out, cfg, metadata, entries, args):
                 raise ValueError("trusted coverage failed")
             return
     options = cfg.get("coverage", {})
-    names = [e["package"] for e in entries]
+    names = [e["cargo"] for e in entries]
     if not args.reverse:
         names.extend(options.get("packages", []))
     libs = packages(root, metadata, sorted(set(names)))
@@ -2267,10 +2301,10 @@ def coverage(root, out, cfg, metadata, entries, args):
         # package so a cached cargo check cannot silently skip writing the graph.
         for target in (dest / "dylint/dylint/target").glob("*"):
             if target.is_dir():
-                run(root, "cargo", "clean", "-p", entry["package"], "--target-dir", target)
+                run(root, "cargo", "clean", "-p", entry["cargo"], "--target-dir", target)
         graph.unlink(missing_ok=True)
         run(root, "cargo", "dylint", "--path", scripts / "callgraph", "--",
-            "-p", entry["package"], "--lib", CLAIM_CALLGRAPH_OUT=str(dest),
+            "-p", entry["cargo"], "--lib", CLAIM_CALLGRAPH_OUT=str(dest),
             CARGO_TARGET_DIR=str(dest / "dylint"))
         if not graph.is_file():
             raise ValueError(f"Dylint did not write {graph}")
