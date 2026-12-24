@@ -189,7 +189,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.19.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.20.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -419,7 +419,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.19.0"
+version = "0.20.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
