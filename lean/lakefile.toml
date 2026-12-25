@@ -6,7 +6,7 @@ defaultTargets = ["LawfulCheck"]
 [[require]]
 name = "aeneas"
 git = { url = "https://github.com/vicsn/aeneas", subDir = "backends/lean" }
-rev = "c6e8bd26921b35fe208ef70d95bf74155af68a40"
+rev = "d3c96fd7c299363b924a3cca7c08b8ecab2ad138"
 
 [[lean_lib]]
 name = "LawfulCheck"
