@@ -225,7 +225,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.25.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.26.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -247,7 +247,7 @@ rev = "55c9d999732a28f479573c937f88b3dacb965f74"
 [package.my-crate]              # for one package: options added to those above, and its features
 charon = ["--include=my_dep::parse"]
 aeneas = ["-abstract-externals", "my_dep::digest"]
-features = ["fuzzing"]
+features = ["fuzzing", "tracing/max_level_off"]
 [package.my-crate.part.tables]  # claims extracted and proved apart, in the library MyCrateTables
 claims = ["tables::formal::claims"]
 charon = ["--inline=my_crate::Index::new"]
@@ -256,6 +256,16 @@ charon = ["--inline=my_crate::Index::new"]
 A table `[package.<name>.part.<part>]` takes modules of claims out of the package's extraction, for
 instance because they need an option that would change what the other proofs read. It uses the
 `charon` and `aeneas` of the workspace and its own, not those of the package's table.
+
+A feature `<dependency>/<feature>` of a package's table is the feature of a dependency from a registry,
+direct or not, which the extraction builds with it. `tracing/max_level_off`, with `log/max_level_off` where
+`tracing` forwards its events to `log`, compiles the log events out: the claims then hold for a build
+without them, and that the events change nothing else is an assumption to audit. The manifests of the
+workspace do not change: Charon runs in a view of it, `<output>/workspace`, with one more member that enables
+the features and the same locked versions. For such a package, Charon also leaves out the code that a
+constant disables (`--fold-constant-branches`). It interprets the condition, which must return without a
+side effect and give the same result whatever the size of `usize`. This interpreter is trusted, like the
+rest of the translation of Charon.
 
 A table `[package.<name>]` keeps the includes and the assumptions of one package apart from
 those of the others: each extraction uses only its own (`init` writes the assumptions it derives
@@ -469,7 +479,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.25.0"
+version = "0.26.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

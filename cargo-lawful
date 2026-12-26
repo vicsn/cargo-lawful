@@ -24,7 +24,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.25.0"
+VERSION = "0.26.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -34,6 +34,8 @@ PACKAGE_KEYS = {"charon", "aeneas", "features"}
 # are extracted apart from the package's others, and the options for them, used instead of the package's.
 PART_KEYS = {"claims", "charon", "aeneas"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
+# The package that selects features of dependencies, in the workspace that Charon runs in.
+FEATURES_PACKAGE = "lawful-features"
 # The options of Charon that cargo lawful derives and lawful.toml can not set, with their variants.
 DERIVED = ("--exclude", "--start-from")
 # The tables that no extraction depends on.
@@ -334,6 +336,8 @@ def config(root):
         if given := [a for a in options.get("charon", []) if a.startswith(DERIVED)]:
             raise ValueError(f"{CONFIG}: remove {given[0]}: cargo lawful derives --exclude and "
                              "--start-from, and accepts none")
+    if given := [f for f in cfg["features"] or [] if "/" in f]:
+        raise ValueError(f"{CONFIG}: {given[0]} is a feature of a dependency: set it in [package.<name>]")
     # [models] is one model directory, [[models]] a list of them; an empty table names none.
     models = cfg.setdefault("models", None)
     if models is None:
@@ -487,6 +491,73 @@ def packages(root, metadata, selected):
 def features(cfg, package):
     enabled = [f for f in cfg["features"] if f in package["features"]]
     return ["--features", ",".join(enabled)] if enabled else []
+
+
+def dependency_features(cfg):
+    """The features <dependency>/<feature> of a package's table, by dependency."""
+    found = {}
+    for name in cfg["features"]:
+        if "/" in name:
+            dependency, feature = name.split("/", 1)
+            found.setdefault(dependency, []).append(feature)
+    return dict(sorted(found.items()))
+
+
+def extraction_root(root, out, cfg):
+    """The workspace to run Charon in: root, or, when cfg (the package's, package_cfg) enables features
+    of dependencies, a view of root with one more member, which depends on them with these features. Cargo
+    unifies the features of the packages it builds together, also those of indirect dependencies, which
+    --features can not name. The view links to the files of root, and its Cargo.lock differs only by
+    the new member, so --locked still checks the versions."""
+    enabled = dependency_features(cfg)
+    if not enabled:
+        return root
+    locked = tomllib.loads((root / "Cargo.lock").read_text())["package"]
+    versions = {}
+    for name in enabled:
+        found = [p["version"] for p in locked
+                 if p["name"] == name and p.get("source", "").startswith("registry+")]
+        if len(found) != 1:
+            raise ValueError(f"{CONFIG}: the features of {name} need exactly one version of it from a "
+                             f"registry in Cargo.lock, which has {len(found)}")
+        versions[name] = found[0]
+    manifest = (root / "Cargo.toml").read_text()
+    # The table [workspace] has the only key named members of a manifest of Cargo.
+    manifest, count = re.subn(r"^(\s*members\s*=\s*\[)", rf'\1"{FEATURES_PACKAGE}", ', manifest,
+                              count=1, flags=re.M)
+    if not count:
+        raise ValueError(f"the features of dependencies in {CONFIG} need a Cargo.toml with the members "
+                         "of the workspace")
+    entry = (f'[[package]]\nname = "{FEATURES_PACKAGE}"\nversion = "0.0.0"\ndependencies = [\n'
+             + "".join(f' "{name}",\n' for name in enabled) + "]\n\n")
+    head, *entries = re.split(r"^(?=\[\[package\]\]$)", (root / "Cargo.lock").read_text(), flags=re.M)
+    # Cargo sorts the packages by name.
+    place = sum(p["name"] < FEATURES_PACKAGE for p in locked)
+    if place == len(entries):
+        entries[-1] = entries[-1].rstrip("\n") + "\n\n"
+        entry = entry[:-1]
+    lock = head + "".join([*entries[:place], entry, *entries[place:]])
+
+    view = out / "workspace"
+    if view.exists():
+        shutil.rmtree(view)
+    member = view / FEATURES_PACKAGE
+    member.mkdir(parents=True)
+    # Cargo also reads the .cargo/config.toml of the directories above, so root's when out is in root.
+    skipped = {*IGNORED, "Cargo.toml", "Cargo.lock", *([".cargo"] if out.is_relative_to(root) else [])}
+    for path in root.iterdir():
+        if path.name not in skipped and not out.is_relative_to(path):
+            (view / path.name).symlink_to(path, target_is_directory=path.is_dir())
+    (view / "Cargo.toml").write_text(manifest)
+    (view / "Cargo.lock").write_text(lock)
+    # Without a library, --lib builds nothing of this package.
+    (member / "Cargo.toml").write_text(
+        f'[package]\nname = "{FEATURES_PACKAGE}"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n'
+        f'[[bin]]\nname = "{FEATURES_PACKAGE}"\npath = "main.rs"\n\n[dependencies]\n'
+        + "".join(f'{name} = {{ version = "={versions[name]}", default-features = false, '
+                  f'features = {json.dumps(names)} }}\n' for name, names in enabled.items()))
+    (member / "main.rs").write_text("fn main() {}\n")
+    return view
 
 
 def render(ty, paths):
@@ -839,14 +910,18 @@ def implied_opaque(cfg):
 def charon_options(cfg, package, entry, models, derived):
     """The options of Charon on a package, after --dest-file: start from its lawful
     implementations, contracts, modules of claims and what the claims assume, with the options of
-    lawful.toml (cfg is the package's, package_cfg) and the derived ones."""
+    lawful.toml (cfg is the package's, package_cfg) and the derived ones. A feature of a dependency
+    may select code with a constant: Charon then leaves out the code that the constant disables."""
     starts = sorted({f"--start-from={{impl {i['trait']} for _}}" for i in entry["impls"]})
     starts += [f"--start-from={c}" for c in entry.get("contracts", [])]
     starts += [f"--start-from={m['module']}" for m in entry.get("claims", [])]
     # No claim calls what it assumes, but the statement of its theorem names it.
     starts += [f"--start-from={trait}::{law}" for trait, law in assumed_laws(entry)]
+    selected = bool(dependency_features(cfg))
     return [*starts, *law_includes(entry), *implied_opaque(cfg), *models, *cfg["charon"],
-            *derived, "--", "--locked", "--lib", "-p", package["name"], *features(cfg, package)]
+            *(["--fold-constant-branches"] if selected else []), *derived,
+            "--", "--locked", "--lib", "-p", package["name"],
+            *(["-p", FEATURES_PACKAGE] if selected else []), *features(cfg, package)]
 
 
 def extract(root, out, cfg, package, entry, derived=()):
@@ -862,7 +937,7 @@ def extract(root, out, cfg, package, entry, derived=()):
     (out / "aeneas.log").unlink(missing_ok=True)
     try:
         llbc = stage / f"{package['crate']}.llbc"
-        code = run(root, charon, "cargo", "--preset=aeneas", "--dest-file", llbc,
+        code = run(extraction_root(root, out, cfg), charon, "cargo", "--preset=aeneas", "--dest-file", llbc,
                    *charon_options(cfg, package, entry, models, derived),
                    CARGO_TARGET_DIR=out / "cache/charon", RUSTFLAGS=capped_rustflags(),
                    check=False,
@@ -1957,7 +2032,7 @@ def derive_assumptions(root, out, cfg, package, entry):
                                        "--include=std::*"])):
         llbc = out / f"{package['crate']}.mono{step}.llbc"
         # The preset of Aeneas shares tuple declarations, which --monomorphize cannot.
-        run(root, charon, "cargo", "--monomorphize", *extra, "--dest-file", llbc,
+        run(extraction_root(root, out, cfg), charon, "cargo", "--monomorphize", *extra, "--dest-file", llbc,
             *charon_options(cfg, package, entry, models, derived),
             CARGO_TARGET_DIR=out / "cache/charon", RUSTFLAGS=capped_rustflags(),
             progress=progress,

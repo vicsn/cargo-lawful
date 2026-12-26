@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import tempfile
+import tomllib
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "cargo-lawful"
@@ -168,7 +169,64 @@ class Starts(unittest.TestCase):
         self.assertEqual(lawful.law_includes(entry), ["--include=other::model::*"])
 
 
+class DependencyFeatures(unittest.TestCase):
+    PACKAGE = '[[package]]\nname = "{}"\nversion = "{}"\n'
+    REGISTRY = 'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+    CFG = dict(charon=[], aeneas=[], features=["std", "tracing/max_level_off", "log/max_level_off"])
+
+    def workspace(self, directory, *locked):
+        root = Path(directory).resolve()
+        (root / "demo/src").mkdir(parents=True)
+        (root / "Cargo.toml").write_text('[workspace]\nresolver = "2"\nmembers = [\n  "demo",\n]\n')
+        (root / "Cargo.lock").write_text("version = 4\n\n" + "\n".join(
+            self.PACKAGE.format(name, version) + (self.REGISTRY if name != "demo" else "")
+            for name, version in locked))
+        return root, root / "target/lawful"
+
+    def test_the_view_of_the_workspace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, out = self.workspace(directory, ("demo", "0.1.0"), ("log", "0.4.33"), ("tracing", "0.1.44"))
+            for _ in range(2):
+                view = lawful.extraction_root(root, out, self.CFG)
+            self.assertEqual((view / "demo").resolve(), root / "demo")
+            read = lambda path: tomllib.loads((view / path).read_text())
+            self.assertEqual(read("Cargo.toml")["workspace"],
+                             dict(resolver="2", members=["lawful-features", "demo"]))
+            self.assertEqual({name: d["features"] for name, d in read("lawful-features/Cargo.toml")["dependencies"].items()},
+                             dict(tracing=["max_level_off"], log=["max_level_off"]))
+            [demo, added, *others] = read("Cargo.lock")["package"]
+            self.assertEqual(added, dict(name="lawful-features", version="0.0.0", dependencies=["log", "tracing"]))
+            self.assertEqual([demo, *others], tomllib.loads((root / "Cargo.lock").read_text())["package"])
+
+    def test_only_with_features_of_dependencies(self):
+        cfg = dict(self.CFG, features=["std"])
+        self.assertEqual(lawful.extraction_root(Path("root"), Path("out"), cfg), Path("root"))
+        entry = dict(crate="demo", impls=[], claims=[])
+        package = dict(name="demo", features=["std"])
+        self.assertEqual(lawful.charon_options(cfg, package, entry, [], []),
+                         ["--", "--locked", "--lib", "-p", "demo", "--features", "std"])
+        self.assertEqual(lawful.charon_options(self.CFG, package, entry, [], []),
+                         ["--fold-constant-branches", "--", "--locked", "--lib", "-p", "demo",
+                          "-p", "lawful-features", "--features", "std"])
+
+    def test_a_dependency_without_one_locked_version(self):
+        for versions in [], ["0.3.0", "0.4.33"]:
+            with self.subTest(versions), tempfile.TemporaryDirectory() as directory:
+                root, out = self.workspace(directory, ("tracing", "0.1.44"), *(("log", v) for v in versions))
+                with self.assertRaisesRegex(ValueError, "features of log need exactly one version"):
+                    lawful.extraction_root(root, out, self.CFG)
+
+
 class Config(unittest.TestCase):
+    def test_a_feature_of_a_dependency_belongs_to_a_package(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "lawful.toml"
+            path.write_text(f'version = "{lawful.VERSION}"\n[package.demo]\nfeatures = ["log/max_level_off"]\n')
+            lawful.config(Path(root))
+            path.write_text(f'version = "{lawful.VERSION}"\nfeatures = ["log/max_level_off"]\n')
+            with self.assertRaisesRegex(ValueError, r"set it in \[package"):
+                lawful.config(Path(root))
+
     def test_derived_options_are_not_accepted(self):
         for option in ("--exclude=demo::T::a", "--start-from=demo::f", "--start-from-pub"):
             for table in ["", "[package.demo]\n", '[package.demo.part.tree]\nclaims = ["a"]\n']:
