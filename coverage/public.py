@@ -5,10 +5,11 @@ Inputs:
   --claims       TARGET=TSV pairs: the #claim_coverage output of the claims module TARGET, which lists
                  every extracted function each claim reaches and the functions each of them calls
   --rustdoc      rustdoc JSON of each crate of the repository whose functions a claim may call
-  --exceptions   the claims allowed to call no public library function
-  --refinements  optional proven refinement bridges linking a formal model function to a public
-                 library function
-  --models       optional: the other functions of the files that hold a model, and what they stand for
+  --config       lawful.toml, whose table [coverage] lists:
+                 exceptions   the claims allowed to call no public library function
+                 refinements  the proven refinement bridges linking a formal model function to a public
+                              library function
+                 models       the other functions of the files that hold a model, and what they stand for
 
 A claim's production frontier is what the claim and its plumbing reach first outside the formal
 modules: starting from the claim, the walk goes through every function defined in a formal module
@@ -25,17 +26,16 @@ methods of the trait implementations it documents. A frontier function is matche
 file, name and lines.
 
 A claim passes if its frontier holds a public library function (directly or through a proved
-refinement bridge in --refinements). A claim that does not is an error unless the exceptions file
-lists it. A listed exception that passes or does not exist is an error too.
+refinement bridge). A claim that does not is an error unless the exceptions list it. A listed exception that passes or does not exist is an error too.
 
-A claim may also run a model of a public function that no claim proves to match it. Each line of the
-models file names such a function of a formal module and what it stands for:
-  a public library function   only tests compare the two
-  -                           the model stands for no public function
-  helper                      it is part of a model, and does not stand for production on its own
+A claim may also run a model of a public function that no claim proves to match it. An entry of the
+models names such functions of a formal module by what they stand for:
+  tested     a public library function, which only tests compare it with
+  unlinked   no public function
+  helpers    a part of a model, which does not stand for production on its own
 Models are found by a walk like the frontier's, which goes through every formal function and stops
 at a model of a public function, as what that model calls is its own business. A model file is one
-that holds a function of the refinements, or one that the models file links. Every function of a
+that holds a function of the refinements, or one that the models link. Every function of a
 model file that formal code of another file calls has to be in one of the two lists, so that a new
 model cannot go unnoticed. The script cannot tell whether a test compares the two: a reviewer has to.
 
@@ -337,64 +337,40 @@ def update(path, claim, text_of_link, write):
     return False
 
 
-def read_exceptions(path):
-    """(target, claim) -> reason, from the lines `target claim reason`."""
-    out = {}
-    for number, line in enumerate(open(path), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split(None, 2)
-        if len(parts) != 3:
-            sys.exit(f"{path}:{number}: expected 'target claim reason'")
-        if (parts[0], parts[1]) in out:
-            sys.exit(f"{path}:{number}: {parts[0]} {parts[1]} is listed twice")
-        out[(parts[0], parts[1])] = parts[2]
-    return out
+def read_policy(path):
+    """What [coverage] of lawful.toml, which cargo-lawful validated, says about claims:
+    exceptions   (module, claim) -> reason
+    refinements  [(module, claim, model function, public function)]
+    models       (module, model function) -> the public function it stands for, "-" or "helper" """
+    with open(path, "rb") as file:
+        coverage = tomllib.load(file).get("coverage", {})
+    exceptions, models = {}, {}
 
+    def add(out, key, value):
+        if key in out:
+            sys.exit(f"{path}: {key[1]} of {key[0]} is listed twice")
+        out[key] = value
 
-def read_refinements(path):
-    """List of (target, ref_claim, model_fn, pub_display) from `target claim model public`."""
-    out = []
-    if not path:
-        return out
-    for number, line in enumerate(open(path), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split(None, 3)
-        if len(parts) != 4:
-            sys.exit(f"{path}:{number}: expected 'target refinement_claim model_function public_function'")
-        out.append(tuple(parts))
-    return out
-
-
-def read_models(path):
-    """(target, model function) -> what it stands for, from the lines `target model public|-|helper`."""
-    out = {}
-    if not path:
-        return out
-    for number, line in enumerate(open(path), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        parts = line.split(None, 2)
-        if len(parts) != 3:
-            sys.exit(f"{path}:{number}: expected 'target model_function public_function|-|helper'")
-        if (parts[0], parts[1]) in out:
-            sys.exit(f"{path}:{number}: {parts[1]} is listed twice")
-        out[(parts[0], parts[1])] = parts[2]
-    return out
+    for entry in coverage.get("exceptions", []):
+        for claim in entry["claims"]:
+            add(exceptions, (entry["module"], claim), entry["reason"])
+    for entry in coverage.get("models", []):
+        for pair in entry.get("tested", []):
+            add(models, (entry["module"], pair["model"]), pair["function"])
+        for key, stands in (("unlinked", "-"), ("helpers", "helper")):
+            for model in entry.get(key, []):
+                add(models, (entry["module"], model), stands)
+    refinements = [(e["module"], e["claim"], e["model"], e["function"])
+                   for e in coverage.get("refinements", [])]
+    return exceptions, refinements, models
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--claims", nargs="+", required=True, metavar="TARGET=TSV")
     parser.add_argument("--rustdoc", nargs="+", required=True, metavar="JSON")
-    parser.add_argument("--exceptions")
+    parser.add_argument("--config", help="the lawful.toml whose [coverage] lists the exceptions, refinements and models")
     parser.add_argument("--partial", action="store_true")
-    parser.add_argument("--refinements", help="proven refinement bridges linking model functions to public functions")
-    parser.add_argument("--models", help="the model functions that no refinement links, and what they stand for")
     parser.add_argument("--tsv", help="write each claim's link to production here")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true", help="update each claim's Link to production doc line")
@@ -406,9 +382,7 @@ def main():
         doc = json.load(open(path))
         public[doc["index"][str(doc["root"])]["name"]] = Crate(doc)
     claims = read_claims(args.claims)
-    exceptions = read_exceptions(args.exceptions) if args.exceptions else {}
-    refinements = read_refinements(args.refinements)
-    models = read_models(args.models)
+    exceptions, refinements, models = read_policy(args.config) if args.config else ({}, [], {})
     if args.partial:
         modules = {pair.split("=", 1)[0] for pair in args.claims}
         exceptions = {key: reason for key, reason in exceptions.items() if key[0] in modules}
@@ -453,12 +427,12 @@ def main():
                 for *_, name in fns}
     targets = {target for target, _ in claims}
     for target in sorted({target for target, _ in models} - targets):
-        errors.append(f"{target}: the models file names it, but it has no claims")
+        errors.append(f"{target}: coverage.models names it, but it has no claims")
     known, files = {}, {}
     for target in targets:
         listed = {model: stands for (module, model), stands in models.items() if module == target}
         both = sorted(set(listed) & set(bridges[target]))
-        errors.extend(f"{target}: {model} is both a refinement bridge and in the models file" for model in both)
+        errors.extend(f"{target}: {model} is both a refinement bridge and in coverage.models" for model in both)
         for model, stands in sorted(listed.items()):
             if stands not in ("-", "helper") and stands not in displays:
                 errors.append(f"{target}: {model} stands for {stands}, which is no public library function")
@@ -470,7 +444,7 @@ def main():
             if module == target:
                 for rust, path, *_ in reached.values():
                     paths["::".join(strip(rust))].add(path)
-        errors.extend(f"{target}: the models file lists {model}, which no claim reaches"
+        errors.extend(f"{target}: coverage.models lists {model}, which no claim reaches"
                       for model in sorted(set(listed) - set(paths)))
         files[target] = {path for model in known[target] for path in paths.get(model, ()) if path}
         declared, missing = set(bridges[target]) | set(listed), set()
@@ -478,7 +452,7 @@ def main():
             if module == target:
                 missing |= undeclared(reached, files[target], declared)
         errors.extend(f"{target}: claims run {model} of a model file, which neither the refinements nor "
-                      "the models file lists" for model in sorted(missing))
+                      "coverage.models lists" for model in sorted(missing))
 
     print("How each claim is linked to the public library functions of production.")
     kinds = collections.Counter()

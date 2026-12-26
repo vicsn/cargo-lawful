@@ -67,16 +67,31 @@ class Links(unittest.TestCase):
             f"/// **{c}.**\n/// Public entrypoint: none.\n/// Depends 1% on trusted code.\npub fn {c}() -> bool {{\n}}\n"
             for c in CALLS if "::" not in c))
         (self.root / "doc.json").write_text(json.dumps(rustdoc()))
-        (self.root / "refinements").write_text(f"{TARGET} matches {RULES}check check\n")
-        (self.root / "exceptions").write_text(f"{TARGET} decodes_only the reason\n")
-        self.models = [f"{TARGET} {RULES}decode decode", f"{TARGET} {RULES}chunk -"]
+        self.excused = ["decodes_only"]
+        self.tested, self.unlinked, self.helpers = {"decode": "decode"}, ["chunk"], []
 
     def run_script(self, *mode, calls=CALLS):
-        (self.root / "models").write_text("# comment\n" + "\n".join(self.models) + "\n")
+        tested = ", ".join(f'{{ model = "{RULES}{m}", function = "{f}" }}' for m, f in self.tested.items())
+        (self.root / "lawful.toml").write_text(f"""
+[[coverage.exceptions]]
+module = "{TARGET}"
+claims = {json.dumps(self.excused)}
+reason = "the reason"
+[[coverage.refinements]]
+module = "{TARGET}"
+claim = "matches"
+model = "{RULES}check"
+function = "check"
+[[coverage.models]]
+module = "{TARGET}"
+tested = [{tested}]
+unlinked = {json.dumps([RULES + m for m in self.unlinked])}
+helpers = {json.dumps([RULES + m for m in self.helpers])}
+""")
         (self.root / "trace.tsv").write_text(trace(calls))
         result = subprocess.run(
             [sys.executable, "-I", SCRIPT, "--claims", f"{TARGET}=trace.tsv", "--rustdoc", "doc.json",
-             "--exceptions", "exceptions", "--refinements", "refinements", "--models", "models", *mode],
+             "--config", "lawful.toml", *mode],
             cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.stderr, "")
         return result.returncode, result.stdout
@@ -109,7 +124,7 @@ class Links(unittest.TestCase):
         self.assertIn("decodes: stale Link to production doc line", out)
 
     def test_an_undeclared_model_fails(self):
-        self.models = self.models[1:]
+        self.tested = {}
         code, out = self.run_script()
         self.assertEqual(code, 1)
         self.assertIn(f"claims run {RULES}decode of a model file", out)
@@ -117,25 +132,25 @@ class Links(unittest.TestCase):
     def test_a_helper_is_declared_and_not_shown(self):
         calls = {**CALLS, "binds": ["rules::check", "rules::fits"]}
         self.assertEqual(self.run_script(calls=calls)[0], 1)
-        self.models.append(f"{TARGET} {RULES}fits helper")
+        self.helpers = ["fits"]
         code, out = self.run_script(calls=calls)
         self.assertEqual(code, 0, out)
         self.assertNotIn("fits", out)
 
     def test_a_tested_model_needs_an_exception(self):
-        (self.root / "exceptions").write_text("")
+        self.excused = []
         code, out = self.run_script()
         self.assertEqual(code, 1)
         self.assertIn("decodes_only: neither calls a public library function", out)
 
     def test_wrong_declarations_fail(self):
-        good = list(self.models)
-        for line, error in [
-            (f"{TARGET} {RULES}encode missing", "stands for missing, which is no public library function"),
-            (f"{TARGET} {RULES}absent helper", "which no claim reaches"),
-            (f"{TARGET} {RULES}check check", "both a refinement bridge and in the models file"),
+        good = self.tested
+        for tested, helpers, error in [
+            ({"encode": "missing"}, [], "stands for missing, which is no public library function"),
+            ({}, ["absent"], "which no claim reaches"),
+            ({"check": "check"}, [], "both a refinement bridge and in coverage.models"),
         ]:
-            self.models = [*good, line]
+            self.tested, self.helpers = {**good, **tested}, helpers
             code, out = self.run_script()
             self.assertEqual(code, 1)
             self.assertIn(error, out)

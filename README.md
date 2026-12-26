@@ -106,11 +106,12 @@ fails the command. `Check.lean` states all this precisely.
   to an existing `Contracts.lean`.
 * `prove` builds the proofs against the fresh extraction ([What Lean checks](#what-lean-checks)).
 * `coverage` reports [claim coverage](#claim-coverage) from a current extraction.
+* `lint` runs the [linters](#linters).
 * `status` reports whether the extraction and the proofs are current.
 * `check` runs `track-claims`, `extract` and `prove` in order and stops on the first
   failure.
 
-Each command requires the directory of the proofs, `--artifacts PATH` or `artifacts` of
+Each command but `lint` requires the directory of the proofs, `--artifacts PATH` or `artifacts` of
 `lawful.toml`, and accepts
 `--output-dir PATH` for a dedicated empty or previously initialized directory for everything
 else. The default is Cargo's target directory plus `lawful/`. The extraction is written there
@@ -146,27 +147,38 @@ Use `-p PACKAGE` to select a package. Reports and traces live under `target/lawf
   to report which public functions can reach covered code. Trait dispatch is an upper
   bound. Use `--only src/path/` to restrict the report to a source prefix.
 
-All keys below are optional. Paths are relative to the workspace.
+All keys below are optional.
 
 ```toml
 [coverage]
 packages = ["other-library"] # additional workspace libraries to document
-exceptions = "formal/public-exceptions.txt"
-refinements = "formal/public-refinements.txt"
-models = "formal/public-models.txt"
+
+[[coverage.refinements]]     # a claim that proves a model to match a public function
+module = "my_crate::formal::claims"
+claim = "check_matches_rules"
+model = "my_crate::formal::environment::rules::check"
+function = "Scheme::check"
+
+[[coverage.models]]          # the other functions of a model
+module = "my_crate::formal::claims"
+tested = [                   # only tests compare them with a public function
+  { model = "my_crate::formal::environment::rules::decode", function = "Scheme::decode" },
+]
+unlinked = []                # they stand for no public function
+helpers = []                 # they are a part of a model
+
+[[coverage.exceptions]]      # claims that neither call a public function nor run a proved model
+module = "my_crate::formal::claims"
+claims = ["decode_ignores_order"]
+reason = "why"
 ```
 
-Each non-comment line in the exceptions file contains a fully qualified Rust claims module,
-a claim name and a reason. Each refinement line contains the module, a refinement claim,
-a model function path and a public function as displayed by the report, separated by spaces.
-The public function comes last and may hold spaces, as `<Type as Trait>::method` does.
-The refinement must reach both functions. Other claims in that module reaching the model
-function then receive credit for the public function through that refinement.
-
-Each line of the models file contains the module, a function of a model and what it stands for: a
-public function that only tests compare it with, `-` if it stands for none, or `helper` if it is a
-part of a model. Coverage fails if formal code calls a function of a model's file that neither the
-refinements nor the models file lists. That a test exists is for a reviewer to check.
+`module` is the full path of a module of claims, and `model` that of a function. `function` is a public
+function as the report displays it, such as `<Type as Trait>::method`. A refinement must reach
+both functions. Other claims in that module reaching the model function then receive credit for the
+public function through that refinement. Coverage fails if formal code calls a function of a model's
+file that neither the refinements nor the models list. That a test exists is for a reviewer to
+check.
 
 `--write` ends the doc comment of each claim with two lines:
 
@@ -180,6 +192,30 @@ refinement claim `proved` to match it, that is `TESTED ONLY`, or that is `MODEL 
 says how much of what the claim runs is formal code, which an auditor reads. A claim about a model
 depends on formal code alone, whether the model is linked to production or not.
 
+## Linters
+
+`cargo lawful lint` checks the source, without an extraction or proofs. Name linters to run only those:
+
+* `lint layout` checks that every formal module has the same file layout, that its `cfg` gates name
+  `lawful`, and that `lawful.toml` states what each package's `-abstract-externals` assume. The rules are at
+  the top of [`lint/layout.py`](lint/layout.py). It needs no configuration.
+* `lint diff` checks that production code is that of a baseline commit, so that the formal work does not
+  change what ships. It ignores comments, formatting, and items that only `cfg(lawful)`, `cfg(test)`
+  or an ignored feature compiles. `--report` prints every difference and succeeds. It runs when
+  `lawful.toml` has a table `[lint.diff]`, and its clone needs the history of the baseline.
+
+```toml
+[lint.diff]
+baseline = "52a9243bc1f191db934fe9402240ce9a037a97fa"
+ignored-features = ["fuzzing"]     # optional: features that no shipping build sets
+exempt-crates = ["my-crate"]       # optional: directories of crates that may still differ
+exempt-files = ["other/src/a.rs"]  # optional
+```
+
+An exemption of a crate or file that matches the baseline is an error, so that the lists only shrink.
+Neither `[lint]`, `[coverage]` nor a comment of `lawful.toml` is an input of the extraction: changing them
+does not require another.
+
 ## Configuration
 
 What cargo lawful can derive and what needs no review lives in its output directory
@@ -189,7 +225,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.22.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.23.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -426,7 +462,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.22.0"
+version = "0.23.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

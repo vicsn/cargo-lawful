@@ -24,9 +24,9 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.22.0"
+VERSION = "0.23.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
-        "lean-models", "package", "artifacts", "coverage"}
+        "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
 # features instead of the workspace's.
 PACKAGE_KEYS = {"charon", "aeneas", "features"}
@@ -34,6 +34,10 @@ PACKAGE_KEYS = {"charon", "aeneas", "features"}
 # are extracted apart from the package's others, and the options for them, used instead of the package's.
 PART_KEYS = {"claims", "charon", "aeneas"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
+# The tables that no extraction depends on.
+REPORT_KEYS = {"coverage", "lint"}
+# The linters, in the order lint runs them.
+LINTERS = ("layout", "diff")
 BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
@@ -178,12 +182,21 @@ def run(directory, *args, capture=False, check=True, progress=None, span=(0.0, 1
     return result.stdout if capture else code
 
 
-def fingerprint(root, paths):
+def fingerprint(root, paths, contents=None):
+    """A digest of the files paths, with contents, by path, instead of what is on disk."""
     digest = hashlib.sha256()
     for path in sorted(paths):
+        data = (contents or {}).get(path)
         digest.update(os.fsencode(path.relative_to(root)) + b"\0")
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
+        digest.update(hashlib.sha256(path.read_bytes() if data is None else data).digest())
     return digest.hexdigest()
+
+
+def extraction_config(root):
+    """What an extraction depends on in lawful.toml: neither its comments nor its reports."""
+    cfg = tomllib.loads((root / CONFIG).read_text())
+    return json.dumps({k: v for k, v in cfg.items() if k not in REPORT_KEYS}, sort_keys=True,
+                      default=str).encode()
 
 
 def files(root):
@@ -223,6 +236,53 @@ def copytree(src, dst):
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*IGNORED), dirs_exist_ok=True)
 
 
+def check_table(value, where, required=(), optional=()):
+    """Check that value is a table with the required keys and no others than the optional ones. Each
+    key is a pair of its name and its type: str, list (of strings) or None."""
+    kinds = dict((*required, *optional))
+    missing = [key for key, _ in required if not isinstance(value, dict) or key not in value]
+    if not isinstance(value, dict) or missing or set(value) - set(kinds):
+        raise ValueError(f"{CONFIG}: {where} must be a table with the keys {sorted(k for k, _ in required)}"
+                         f" and may have {sorted(k for k, _ in optional)}")
+    for key, item in value.items():
+        if kinds[key] is str and not (isinstance(item, str) and item):
+            raise ValueError(f"{CONFIG}: {key} of {where} must be a string")
+        if kinds[key] is list and not (isinstance(item, list) and all(isinstance(i, str) for i in item)):
+            raise ValueError(f"{CONFIG}: {key} of {where} must be a list of strings")
+
+
+def check_reports(cfg):
+    """Check the tables [coverage] and [lint], which configure reports about claims and code."""
+    coverage = cfg.get("coverage", {})
+    if isinstance(coverage, dict) and any(isinstance(coverage.get(k), str)
+                                          for k in ("exceptions", "refinements", "models")):
+        raise ValueError(f"{CONFIG}: since 0.23.0, coverage.exceptions, refinements and models are "
+                         "arrays of tables in this file, not paths")
+    check_table(coverage, "[coverage]", optional=[
+        ("packages", list), ("exceptions", None), ("refinements", None), ("models", None)])
+    entries = dict(
+        exceptions=dict(required=[("module", str), ("claims", list), ("reason", str)]),
+        refinements=dict(required=[(k, str) for k in ("module", "claim", "model", "function")]),
+        models=dict(required=[("module", str)],
+                    optional=[("tested", None), ("unlinked", list), ("helpers", list)]))
+    for kind, keys in entries.items():
+        listed = coverage.get(kind, [])
+        if not isinstance(listed, list):
+            raise ValueError(f"{CONFIG}: coverage.{kind} must be an array of tables")
+        for entry in listed:
+            check_table(entry, f"[[coverage.{kind}]]", **keys)
+            pairs = entry.get("tested", [])
+            if not isinstance(pairs, list):
+                raise ValueError(f"{CONFIG}: tested of [[coverage.models]] must be a list of tables")
+            for pair in pairs:
+                check_table(pair, "tested of [[coverage.models]]", [("model", str), ("function", str)])
+    lint = cfg.get("lint", {})
+    check_table(lint, "[lint]", optional=[("diff", None)])
+    if "diff" in lint:
+        check_table(lint["diff"], "[lint.diff]", [("baseline", str)],
+                    [("ignored-features", list), ("exempt-crates", list), ("exempt-files", list)])
+
+
 def config(root):
     path = root / CONFIG
     if not path.is_file():
@@ -238,12 +298,7 @@ def config(root):
     if cfg.get("version") != VERSION:
         raise ValueError(f"{CONFIG} names cargo lawful version {cfg.get('version')!r}, "
                          f"this is {VERSION}: set version = \"{VERSION}\" or use that version")
-    coverage = cfg.get("coverage", {})
-    if (not isinstance(coverage, dict) or set(coverage) - {"packages", "exceptions", "refinements", "models"}
-            or not isinstance(coverage.get("packages", []), list)
-            or not all(isinstance(p, str) for p in coverage.get("packages", []))
-            or not all(isinstance(coverage.get(k, ""), str) for k in ("exceptions", "refinements", "models"))):
-        raise ValueError(f"{CONFIG}: [coverage] accepts packages (a list), exceptions, refinements and models (paths)")
+    check_reports(cfg)
     cfg.setdefault("backend", "aeneas")
     if cfg["backend"] not in BACKENDS:
         raise ValueError(f"{CONFIG}: backend must be one of {list(BACKENDS)}")
@@ -2113,7 +2168,8 @@ def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE, 
 def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_module=CLAIMS_MODULE):
     """Run action on the selected packages. The proofs of a package are the Lean library
     <artifacts>/<Lib>, which is not an input of the extraction."""
-    inputs = dict(source=fingerprint(root, sources(root, out, artifacts)),
+    inputs = dict(source=fingerprint(root, sources(root, out, artifacts),
+                                     {root / CONFIG: extraction_config(root)}),
                   bundle=fingerprint(BUNDLE, files(BUNDLE)), models=model_inputs(root, cfg))
     chosen = packages(root, metadata, selected)
     manifest_path = out / "manifest.json"
@@ -2286,10 +2342,8 @@ def coverage(root, out, cfg, metadata, entries, args):
         RUSTC_BOOTSTRAP=",".join(p["crate"] for p in libs))
     rustdoc = {p["crate"]: docs / "doc" / f"{p['crate']}.json" for p in libs}
     if not args.reverse:
-        policy = [arg for k in ("exceptions", "refinements", "models") if k in options
-                  for arg in ("--" + k, root / options[k])]
         report("public.py", "--claims", *pairs, "--rustdoc", *rustdoc.values(),
-               "--tsv", dest / "public.tsv", *policy, *mode,
+               "--tsv", dest / "public.tsv", "--config", root / CONFIG, *mode,
                *(["--partial"] if args.package else []))
         if failures:
             raise ValueError(f"{', '.join(failures)} coverage failed")
@@ -2316,6 +2370,44 @@ def coverage(root, out, cfg, metadata, entries, args):
         raise ValueError("reverse coverage failed")
 
 
+def own(out):
+    """Create the output directory, or check that it is ours. Returns its marker, which is also the
+    lock of what writes there."""
+    out.mkdir(parents=True, exist_ok=True)
+    marker = out / ".cargo-lawful"
+    if not marker.exists() and any(out.iterdir()):
+        raise ValueError("the output directory must be empty or owned by cargo-lawful")
+    marker.touch()
+    return marker
+
+
+def lint(root, out, cfg, linters, report):
+    """Run the linters, all that lawful.toml configures by default. They read the source alone:
+    neither an extraction nor proofs."""
+    diff = cfg.get("lint", {}).get("diff")
+    if "diff" in linters and not diff:
+        raise ValueError(f"lint diff needs a table [lint.diff] with a baseline in {CONFIG}")
+    failures = []
+    for linter in linters or [name for name in LINTERS if name != "diff" or diff]:
+        if linter == "layout":
+            command, env = [sys.executable, "-I", BUNDLE / "lint/layout.py", root], {}
+        else:
+            command = ["cargo", "run", "--quiet", "--release", "--locked",
+                       "--manifest-path", BUNDLE / "lint/diff/Cargo.toml",
+                       "--target-dir", out / "lint", "--", "--base", diff["baseline"]]
+            for option, key in (("--ignore-feature", "ignored-features"),
+                                ("--exempt-crate", "exempt-crates"), ("--exempt-file", "exempt-files")):
+                command += [arg for value in diff.get(key, []) for arg in (option, value)]
+            command += ["--report"] if report else []
+            env = dict(RUSTFLAGS="")
+        code = subprocess.run([str(a) for a in command], cwd=root, env={**os.environ, **env}).returncode
+        status("Passed" if not code else "Failed", f"lint {linter}", "1;31" if code else "1;32")
+        if code:
+            failures.append(linter)
+    if failures:
+        raise ValueError(f"lint {' '.join(failures)} failed")
+
+
 def proofs_dir(root, given):
     """The directory of the proofs: --artifacts, or else the key artifacts of lawful.toml, relative
     to the workspace root. One of them is required, so that the proofs never land somewhere that
@@ -2334,7 +2426,10 @@ def main():
     parser = argparse.ArgumentParser(prog="cargo lawful", description=__doc__)
     parser.add_argument("--version", action="version", version=f"cargo lawful {VERSION}")
     parser.add_argument("action", choices=["init", "track-claims", "status", "extract", "prove",
-                                           "check", "coverage"])
+                                           "check", "coverage", "lint"])
+    parser.add_argument("linters", nargs="*", metavar="LINTER",
+                        help=f"with lint: the linters to run, of {', '.join(LINTERS)}; default: all "
+                        "that lawful.toml configures")
     parser.add_argument("-p", "--package", action="append",
                         help="a workspace package (repeatable); default: the whole workspace")
     parser.add_argument("--output-dir", type=Path)
@@ -2359,9 +2454,16 @@ def main():
     mode.add_argument("--reverse", action="store_true", help="trace public callers with Dylint")
     group.add_argument("--only", default="", help="source path prefix for --reverse")
     group.add_argument("--public", action="store_true", help="require public entrypoints")
+    group = parser.add_argument_group("lint")
+    group.add_argument("--report", action="store_true",
+                       help="print every difference from the baseline, exempt or not, and succeed")
     args = parser.parse_args(sys.argv[2:] if sys.argv[1:2] == ["lawful"] else None)
     if args.action != "coverage" and (args.check or args.write or args.reverse or args.only or args.public):
         parser.error("coverage options require the coverage command")
+    if args.action != "lint" and (args.linters or args.report):
+        parser.error("linters and --report require the lint command")
+    if unknown := set(args.linters) - set(LINTERS):
+        parser.error(f"no linter {', '.join(sorted(unknown))}: choose from {', '.join(LINTERS)}")
     if args.only and not args.reverse:
         parser.error("--only requires --reverse")
     if args.action == "coverage" and (args.json or (args.reverse and args.public)):
@@ -2372,22 +2474,23 @@ def main():
                               "--format-version", "1", capture=True))
     root = Path(metadata["workspace_root"])
     workspace_flags(root)
-    cfg = (resolve(root, metadata, with_models(config(root), args.models))
+    cfg = (config(root) if args.action == "lint" else
+           resolve(root, metadata, with_models(config(root), args.models))
            if args.action != "init" else None)
     out = (args.output_dir or Path(metadata["target_directory"]) / "lawful").resolve()
     if root.is_relative_to(out) or BUNDLE.is_relative_to(out):
         raise ValueError("choose a dedicated output directory")
+    if args.action == "lint":
+        own(out)
+        lint(root, out, cfg, args.linters, args.report)
+        return
     artifacts = proofs_dir(root, args.artifacts)
     if artifacts.is_relative_to(out) or out.is_relative_to(artifacts) or root.is_relative_to(artifacts):
         raise ValueError("--artifacts must be a directory of its own, apart from the output "
                          "directory and containing no workspace")
     if not re.fullmatch(r"\w+(::\w+)*", args.claims_module):
         raise ValueError(f"--claims-module: not a module path: {args.claims_module!r}")
-    out.mkdir(parents=True, exist_ok=True)
-    marker = out / ".cargo-lawful"
-    if not marker.exists() and any(out.iterdir()):
-        raise ValueError("the output directory must be empty or owned by cargo-lawful")
-    with marker.open("a") as lock:
+    with own(out).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         LOG = out / "lawful.log"
         LOG.write_text("")
