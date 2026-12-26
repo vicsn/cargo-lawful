@@ -1,0 +1,111 @@
+"""Which methods cargo lawful finds that nothing calls, on translations of Charon written by hand."""
+
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "cargo-lawful"
+loader = importlib.machinery.SourceFileLoader("cargo_lawful_derive", str(SCRIPT))
+spec = importlib.util.spec_from_loader("cargo_lawful_derive", loader)
+lawful = importlib.util.module_from_spec(spec)
+loader.exec_module(lawful)
+
+
+def meta(name, **more):
+    return {"name": [{"Ident": [part, 0]} for part in name.split("::")], **more}
+
+
+def function(number, *calls, start=False):
+    return {"def_id": number, "item_meta": meta(f"demo::f{number}", started_from=start), "body": list(calls)}
+
+
+def trait(number, name, **methods):
+    """A trait, with the function of each provided method, or None for a required one."""
+    return {"def_id": number, "item_meta": meta(name), "methods": [
+        {"skip_binder": {"name": m, "signature": {}, "default": f if f is None else {"id": f}}}
+        for m, f in methods.items()]}
+
+
+def implementation(number, of, *functions):
+    return {"def_id": number, "impl_trait": {"id": of}, "implied_trait_refs": [],
+            "methods": [{"skip_binder": {"id": f}} for f in functions]}
+
+
+def clause(of):
+    return {"kind": {"Clause": 0}, "trait_decl_ref": {"id": of}}
+
+
+def implemented(number, of):
+    return {"kind": {"TraitImpl": {"id": number}}, "trait_decl_ref": {"id": of}}
+
+
+def method(ref, index):
+    return {"Trait": [ref, index]}
+
+
+def crate(functions, traits, implementations=()):
+    return {"fun_decls": functions, "trait_decls": traits, "trait_impls": list(implementations),
+            "global_decls": []}
+
+
+class Uncalled(unittest.TestCase):
+    def test_a_method_that_only_unreachable_code_calls(self):
+        found = lawful.uncalled_methods(crate(
+            [function(0, method(clause(0), 0), start=True), function(1, method(clause(0), 1))],
+            [trait(0, "demo::T", a=None, b=None)]))
+        self.assertEqual(found, {"demo::T": {"b"}})
+
+    def test_a_call_that_charon_resolved(self):
+        found = lawful.uncalled_methods(crate(
+            [function(0, {"Fun": 2}, start=True), function(2)],
+            [trait(0, "demo::T", a=None, b=None)], [implementation(0, 0, 2, 3)]))
+        self.assertEqual(found, {"demo::T": {"b"}})
+
+    def test_only_implementations_in_use_run(self):
+        """a calls b in the implementation that is not used, and c in the one that is."""
+        used = {"skip_binder": implemented(0, 0)}
+        found = lawful.uncalled_methods(crate(
+            [function(0, method(clause(0), 0), used, start=True),
+             function(1, method(clause(0), 2)), function(2, method(clause(0), 1))],
+            [trait(0, "demo::T", a=None, b=None, c=None)],
+            [implementation(0, 0, 1, 8, 8), implementation(1, 0, 2, 9, 9)]))
+        self.assertEqual(found, {"demo::T": {"b"}})
+
+    def test_a_provided_method_runs_where_it_is_not_overridden(self):
+        traits = [trait(0, "demo::T", a=1, b=None)]
+        functions = [function(0, method(clause(0), 0), {"skip_binder": implemented(0, 0)}, start=True),
+                     function(1, method(clause(0), 1)), function(2)]
+        inherits, overrides = implementation(0, 0, 1, 3), implementation(0, 0, 2, 3)
+        self.assertEqual(lawful.uncalled_methods(crate(functions, traits, [inherits])), {})
+        self.assertEqual(lawful.uncalled_methods(crate(functions, traits, [overrides])), {"demo::T": {"b"}})
+
+    def test_interned_references_are_told_from_types_and_spans(self):
+        """Number 7 is a trait reference where a method is called, and something else elsewhere."""
+        table = [{"Value": [7, implemented(0, 0)]}, {"Value": [7, {"Adt": {"Fun": 3}}]}]
+        functions = [function(0, {"span": {"Deduplicated": 7}}, start=True), function(1, table)]
+        traits, implementations = [trait(0, "demo::T", a=None)], [implementation(0, 0, 3)]
+        self.assertEqual(lawful.uncalled_methods(crate(functions, traits, implementations)),
+                         {"demo::T": {"a"}})
+        functions[0]["body"].append(method({"Deduplicated": 7}, 0))
+        self.assertEqual(lawful.uncalled_methods(crate(functions, traits, implementations)), {})
+
+    def test_drops_are_calls(self):
+        found = lawful.uncalled_methods(crate([function(0, start=True)],
+                                              [trait(0, "core::ops::drop::Drop", drop=None)]))
+        self.assertEqual(found, {})
+
+
+class Config(unittest.TestCase):
+    def test_exclude_is_not_accepted(self):
+        for table in ["", "[package.demo]\n", '[package.demo.part.tree]\nclaims = ["a"]\n']:
+            with self.subTest(table), tempfile.TemporaryDirectory() as root:
+                (Path(root) / "lawful.toml").write_text(
+                    f'version = "{lawful.VERSION}"\n{table}charon = ["--exclude=demo::T::a"]\n')
+                with self.assertRaisesRegex(ValueError, "remove --exclude=demo::T::a"):
+                    lawful.config(Path(root))
+
+
+if __name__ == "__main__":
+    unittest.main()

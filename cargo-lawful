@@ -24,7 +24,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.23.0"
+VERSION = "0.24.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -328,6 +328,10 @@ def config(root):
                                  f"set only {sorted(PART_KEYS)}, all lists of strings")
         if not all(isinstance(a, str) for key in PACKAGE_KEYS for a in table.get(key, [])):
             raise ValueError(f"{CONFIG}: the keys of [package.{name}] are lists of strings")
+    for options in [cfg, *tables.values(), *(p for t in tables.values() for p in t.get("part", {}).values())]:
+        if given := [a for a in options.get("charon", []) if a.split("=")[0] == "--exclude"]:
+            raise ValueError(f"{CONFIG}: remove {given[0]}: since 0.24.0 cargo lawful derives --exclude "
+                             "and accepts none")
     # [models] is one model directory, [[models]] a list of them; an empty table names none.
     models = cfg.setdefault("models", None)
     if models is None:
@@ -1391,6 +1395,120 @@ def simple_pattern(pattern):
 STD = {"core", "alloc", "std"}
 
 
+def trait_path(decl):
+    """The path of a trait, without the arguments that Charon specializes a copy of it to."""
+    return "::".join(e["Ident"][0] for e in decl["item_meta"]["name"] if "Ident" in e)
+
+
+def uncalled_methods(crate):
+    """The methods, by the path of their trait, that no code reachable from where the extraction
+    starts calls or names. A call of a method that is not resolved may run that of every
+    implementation that reachable code names. Were the answer wrong, Charon would report the call of
+    a method that is left out."""
+    # Charon interns types, trait references and spans apart, each from the number 0: a trait
+    # reference is what a binder or a call of a method holds. Spans name nothing.
+    interned = {}
+
+    def shared(node, reference):
+        """The values that an interned node may stand for."""
+        return [v for v in interned.get(node.get("Deduplicated"), ())
+                if (isinstance(v, dict) and "trait_decl_ref" in v) == reference]
+
+    nodes = [crate]
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, dict):
+            pair = node.get("Value")
+            if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], int):
+                interned.setdefault(pair[0], []).append(pair[1])
+            nodes.extend(node.values())
+        elif isinstance(node, list):
+            nodes.extend(node)
+    traits = {t["def_id"]: trait_path(t) for t in crate["trait_decls"] if t}
+    impls = {i["def_id"]: i for i in crate["trait_impls"] if i and i["impl_trait"]["id"] in traits}
+    functions = {f["def_id"]: f for f in crate["fun_decls"] if f}
+    methods_of = {}  # function -> the methods it is: a call that Charon resolved names the function
+    for decl in [t for t in crate["trait_decls"] if t] + list(impls.values()):
+        trait = traits[decl["impl_trait"]["id"] if "impl_trait" in decl else decl["def_id"]]
+        for index, method in enumerate(decl["methods"]):
+            body = method and method["skip_binder"]
+            body = body and (body.get("default") if "signature" in body else body)
+            if body:
+                methods_of.setdefault(body["id"], set()).add((trait, index))
+
+    called, used, seen, shown = set(), set(), set(), set()
+    # The parts of reachable code that are still to be read, and whether each is a trait reference
+    # when it is interned.
+    nodes = []
+
+    def reach(function):
+        if function not in seen and function in functions:
+            seen.add(function)
+            nodes.append((functions[function]["body"], False))
+
+    def run(impl, index):
+        methods = impl["methods"]
+        if index < len(methods) and methods[index]:
+            reach(methods[index]["skip_binder"]["id"])
+
+    def call(key):
+        if key not in called:
+            called.add(key)
+            for impl in used:
+                if traits[impls[impl]["impl_trait"]["id"]] == key[0]:
+                    run(impls[impl], key[1])
+
+    def use(impl):
+        if impl in impls and impl not in used:
+            used.add(impl)
+            for name, index in called:
+                if name == traits[impls[impl]["impl_trait"]["id"]]:
+                    run(impls[impl], index)
+            nodes.append((impls[impl]["implied_trait_refs"], True))
+
+    for function in functions.values():
+        if function["item_meta"].get("started_from"):
+            reach(function["def_id"])
+    for constant in crate["global_decls"]:
+        if constant and isinstance(constant.get("init"), int):
+            reach(constant["init"])
+    while nodes:
+        node, reference = nodes.pop()
+        if isinstance(node, list):
+            nodes.extend((child, reference) for child in node)
+        if not isinstance(node, dict):
+            continue
+        nodes.extend((child, key in ("skip_binder", "Trait")) for key, child in node.items()
+                     if key != "span")
+        if isinstance(node.get("Fun"), int):
+            reach(node["Fun"])
+            for key in methods_of.get(node["Fun"], ()):
+                call(key)
+        if isinstance(node.get("TraitImpl"), dict):
+            use(node["TraitImpl"].get("id"))
+        pair = node.get("Trait")
+        if isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], dict) \
+                and isinstance(pair[1], int):
+            refs = [pair[0]["Value"][1]] if "Value" in pair[0] else \
+                shared(pair[0], True) if "Deduplicated" in pair[0] else [pair[0]]
+            for ref in refs:
+                if (trait := ref["trait_decl_ref"]["id"]) in traits:
+                    call((traits[trait], pair[1]))
+        if (number := node.get("Deduplicated")) is not None and (number, reference) not in shown:
+            shown.add((number, reference))
+            nodes.extend((value, False) for value in shared(node, reference))
+    found = {}
+    for trait in crate["trait_decls"]:
+        path = trait and trait_path(trait)
+        # The compiler calls the methods of these traits where values are dropped.
+        if not trait or path.split("::")[-1] in ("Drop", "Destruct"):
+            continue
+        for index, method in enumerate(trait["methods"]):
+            if method and (path, index) not in called:
+                found.setdefault(path, set()).add(method["skip_binder"]["name"])
+    return found
+
+
 class Diagnosis:
     """The Charon options that repair the failures of one extraction, and the failures they
     cannot repair. A failure in a dependency first leaves that whole crate opaque, as most
@@ -1439,6 +1557,43 @@ class Diagnosis:
                 self.stuck.append(f"{pattern} ({option} given): {why}")
             else:
                 self.repairs.setdefault(option, why)
+
+    def rejected_traits(self):
+        """The traits that Charon or Aeneas rejects, or a method of which."""
+        found = {trait_path(t) for t in self.crate["trait_decls"]
+                 if t and (t["item_meta"].get("has_errors") or any(
+                     m and m["skip_binder"]["item_meta"].get("has_errors") for m in t["methods"]))}
+        text = self.aeneas_log()
+        files = {f["id"]: next(iter(f["name"].values())) for f in self.crate["files"]
+                 if isinstance(f.get("name"), dict)}
+        spans = [(files.get(where[0]), where[1], where[2], trait_path(t))
+                 for t in self.crate["trait_decls"] if t and (where := span_of(t["item_meta"]))]
+        for block in re.split(r"^(?=\[(?:Error|Warn |Info )\])", text, flags=re.M):
+            if block.startswith("[Error]"):
+                for match in LOCATION.finditer(block):
+                    path, *n = match.groups()
+                    beg, end = (int(n[0]), int(n[1])), (int(n[2]), int(n[3]))
+                    found |= {trait for file, first, last, trait in spans
+                              if file == path and first <= beg and end <= last}
+        return found
+
+    def uncalled(self, output=""):
+        """Leave out the methods that no claim or law reaches of the traits that are rejected, or of a
+        trait of the standard library, which has a model with the other methods, only the methods
+        that are. A call of a method that is left out would be an error, so this assumes nothing."""
+        if not self.crate:
+            return
+        named = set(re.findall(r"the method '(\w+)' of the trait '([\w:]*\w)", self.aeneas_log()))
+        rejected = (self.lean_rejects(output) if LEAN_ERROR.search(output)
+                    else self.rejected_traits() | {trait for _, trait in named})
+        methods = uncalled_methods(self.crate) if rejected else {}
+        for trait in sorted(rejected):
+            for method in sorted(methods.get(trait, ())):
+                if trait.split("::")[0] in STD and (method, trait) not in named:
+                    continue
+                option = f"--exclude={trait}::{method}"
+                if option not in self.cfg["charon"]:
+                    self.repairs.setdefault(option, f"{trait} is rejected, and nothing calls it")
 
     def disposable(self, meta):
         """Whether an item of the crate under proof may become opaque: a closure, or a method of
@@ -1495,13 +1650,16 @@ class Diagnosis:
                 if decl and decl["item_meta"].get("has_errors"):
                     self.blame_meta(decl["item_meta"], "Charon failed on it", kind == "trait_decls")
 
-    def aeneas(self):
-        """Blame the function where Aeneas failed, not the ones that fail because they use it;
-        when it is in the standard library, blame the uses Aeneas lists instead."""
+    def aeneas_log(self):
         log = self.out / "aeneas.log"
         # Progress bars share lines with the messages: split them off, and drop the colors.
         text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", log.read_text() if log.exists() else "")
-        text = re.sub(r"(?=\[(?:Error|Warn |Info )\])", "\n", text.replace("\r", "\n"))
+        return re.sub(r"(?=\[(?:Error|Warn |Info )\])", "\n", text.replace("\r", "\n"))
+
+    def aeneas(self):
+        """Blame the function where Aeneas failed, not the ones that fail because they use it;
+        when it is in the standard library, blame the uses Aeneas lists instead."""
+        text = self.aeneas_log()
 
         def located(block):
             for match in LOCATION.finditer(block):
@@ -1542,6 +1700,24 @@ class Diagnosis:
                     uses = other.split("used at the following locations", 1)[1]
                     for meta, where in located(uses):
                         self.blame_meta(meta, f"{where}, a use of {pattern}")
+
+    def declaration(self, module, line):
+        """The kind and the path of the generated declaration at a line, as its doc comment has them."""
+        path = self.out / "gen" / self.entry["package"] / f"{module}.lean"
+        lines = path.read_text().splitlines()[:int(line)] if path.exists() else []
+        doc = next((text for text in reversed(lines) if text.startswith("/-- ")), "")
+        head = re.match(r"/-- ([^:]+): \[(.*)\]:?$", doc)
+        return head.groups() if head else ("", re.sub(r"^/-- \[(.*)\]:?$", r"\1", doc))
+
+    def lean_rejects(self, output):
+        """The traits that Lean rejects, or an implementation or a provided method of which."""
+        found, known = set(), {trait_path(t) for t in self.crate["trait_decls"] if t}
+        for module, line, _ in LEAN_ERROR.findall(output):
+            kind, path = self.declaration(module, line)
+            if kind == "Trait implementation" and (trait := re.search(r"\{impl ([\w:]+)", path)):
+                path = trait.group(1)
+            found |= {trait for trait in known if path == trait or path.startswith(trait + "::")}
+        return found
 
     def lean(self, output):
         """Blame the generated declarations Lean rejects, or the trait of a dependency that one
@@ -1659,7 +1835,10 @@ def derive_and_extract(root, out, cfg, package, entry):
                 failure, output = error, LAST_OUTPUT
             given = cfg["charon"] + implied_opaque(cfg) + options
             diagnosis = Diagnosis(out, entry, dict(cfg, charon=given))
-            if LEAN_ERROR.search(output):
+            diagnosis.uncalled(output)
+            if diagnosis.repairs:
+                pass
+            elif LEAN_ERROR.search(output):
                 diagnosis.lean(output)
             else:
                 diagnosis.charon()
@@ -1673,7 +1852,8 @@ def derive_and_extract(root, out, cfg, package, entry):
             save(path, saved)
             for option in diagnosis.repairs:
                 verb, _, item = option.partition("=")
-                status({"--hide-traits": "Hidden", "--include": "Included"}.get(verb, "Opaque"),
+                status({"--hide-traits": "Hidden", "--include": "Included",
+                        "--exclude": "Excluded"}.get(verb, "Opaque"),
                        item, "1;33")
         raise ValueError(f"the extraction of {package['name']} still fails after {ROUNDS} "
                          "rounds of derived options")

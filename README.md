@@ -225,7 +225,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.23.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.24.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -285,7 +285,13 @@ traits in dependencies, which rustdoc of the workspace does not show (see
 | An instance defined by a provided method that is opaque (`impl_def: could not resolve recursive fields`) | `--include=<trait>::<method>` |
 | An implementation in the crate under proof, of a trait that is not lawful | `--hide-traits=<trait>` |
 | A closure or an implementation of a standard library trait in the crate under proof, or a use of a standard library item Aeneas does not translate | `--opaque=<item>` |
+| A trait, or an implementation or a method of it, some methods of which nothing calls | `--exclude=<trait>::<method>` for each of those |
 | Anything else in a dependency | `--opaque=<item>` |
+
+`--exclude` comes first, before a trait that fails is hidden. cargo lawful follows the calls from where
+the extraction starts, and leaves out the methods of the trait that none of them reaches, or of a trait
+of the standard library only those that Aeneas names. Charon reports an error if a method that is left
+out is called after all. `lawful.toml` can not set `--exclude`.
 
 It blames the item where a failure arises, not the items that fail because they use it, never
 leaves opaque a function of the crate under proof or an item where extraction starts, and stops
@@ -462,7 +468,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.23.0"
+version = "0.24.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

@@ -25,7 +25,7 @@ aeneas)
     curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh |
       sh -s -- -y --default-toolchain none
   fi
-  python3 -m unittest discover -s tests -p "test_[cilm]*.py" -v
+  python3 -m unittest discover -s tests -p "test_[cdilm]*.py" -v
   python3 -m unittest discover -s tests -p test_aeneas.py -v
   ;;
 anneal)
