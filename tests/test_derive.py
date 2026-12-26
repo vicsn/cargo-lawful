@@ -1,7 +1,8 @@
-"""Which methods cargo lawful finds that nothing calls, on translations of Charon written by hand."""
+"""What cargo lawful derives, on translations of Charon and rustdoc JSON written by hand."""
 
 import importlib.machinery
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -97,14 +98,85 @@ class Uncalled(unittest.TestCase):
         self.assertEqual(found, {})
 
 
+def documented(traits, claims):
+    """Rustdoc JSON of a crate: traits by name, as (parents, methods), a method being whether it has
+    a body and returns bool, or None for a trait of another crate; and claims by name, as the traits
+    of a parameter."""
+    ids = {name: number for number, name in enumerate(traits, 100)}
+
+    def bounds(names):
+        return [{"trait_bound": {"trait": {"path": n, "id": ids[n]}}} for n in names]
+
+    def documented_function(name, generics, body=True, output="bool"):
+        return {"crate_id": 0, "name": name, "inner": {"function": {
+            "generics": generics, "has_body": body, "sig": {"output": {"primitive": output}}}}}
+
+    index, paths = {}, {}
+    for name, known in traits.items():
+        paths[str(ids[name])] = {"crate_id": 0 if known else 1, "kind": "trait",
+                                 "path": ["demo" if known else "other", "model", name]}
+        if known:
+            parents, methods = known
+            for method, (body, output) in methods.items():
+                index[name + method] = documented_function(method, {}, body, output)
+            index[str(ids[name])] = {"crate_id": 0, "name": name, "inner": {"trait": {
+                "bounds": bounds(parents), "items": [name + method for method in methods]}}}
+
+    def module(name, *items):
+        index[name] = {"crate_id": 0, "name": name, "inner": {"module": {"items": list(items)}}}
+
+    for name, of in claims.items():
+        index["claim " + name] = documented_function(
+            name, {"params": [{"name": "T", "kind": {"type": {"bounds": bounds(of)}}}]})
+    module("claims", *("claim " + name for name in claims))
+    module("formal", "claims")
+    module("demo", "formal")
+    return {"root": "demo", "index": index, "paths": paths}
+
+
+class Starts(unittest.TestCase):
+    LAWS = {"holds": (True, "bool"), "required": (False, "bool"), "size": (True, "usize")}
+
+    def starts(self, doc):
+        with tempfile.TemporaryDirectory() as out:
+            path = Path(out) / "cargo/doc/demo.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(doc))
+            claims = lawful.claim_modules(Path(out), {"crate": "demo"})
+        entry = dict(crate="demo", impls=[], claims=claims)
+        options = lawful.charon_options(dict(charon=[], aeneas=[], features=[]),
+                                        dict(name="demo", features=[]), entry, [], [])
+        return [o.split("=", 1)[1] for o in options if o.startswith("--start-from=")]
+
+    def test_the_laws_of_an_assumed_trait(self):
+        found = self.starts(documented({"AssumedFamily": ([], self.LAWS), "AssumedOther": ([], self.LAWS),
+                                        "Plain": ([], self.LAWS)},
+                                       {"claim": ["AssumedFamily", "Plain"]}))
+        self.assertEqual(found, ["demo::formal::claims", "demo::model::AssumedFamily::holds"])
+
+    def test_a_parent_that_is_assumed(self):
+        found = self.starts(documented({"AssumedFamily": ([], self.LAWS), "Child": (["AssumedFamily"], {})},
+                                       {"claim": ["Child"]}))
+        self.assertEqual(found, ["demo::formal::claims", "demo::model::AssumedFamily::holds"])
+
+    def test_a_trait_of_another_crate(self):
+        doc = documented({"AssumedFamily": None}, {"claim": ["AssumedFamily"]})
+        functions = [i for i in doc["index"].values() if "function" in i["inner"]]
+        self.assertEqual(lawful.assumed_traits(doc, functions), {"other::model::AssumedFamily": None})
+        entry = dict(crate="demo", impls=[], claims=[
+            dict(module="demo::formal::claims", assumes={"other::model::AssumedFamily": ["holds"]})])
+        self.assertEqual(lawful.law_includes(entry), ["--include=other::model::*"])
+
+
 class Config(unittest.TestCase):
-    def test_exclude_is_not_accepted(self):
-        for table in ["", "[package.demo]\n", '[package.demo.part.tree]\nclaims = ["a"]\n']:
-            with self.subTest(table), tempfile.TemporaryDirectory() as root:
-                (Path(root) / "lawful.toml").write_text(
-                    f'version = "{lawful.VERSION}"\n{table}charon = ["--exclude=demo::T::a"]\n')
-                with self.assertRaisesRegex(ValueError, "remove --exclude=demo::T::a"):
-                    lawful.config(Path(root))
+    def test_derived_options_are_not_accepted(self):
+        for option in ("--exclude=demo::T::a", "--start-from=demo::f", "--start-from-pub"):
+            for table in ["", "[package.demo]\n", '[package.demo.part.tree]\nclaims = ["a"]\n']:
+                with self.subTest(option + table), tempfile.TemporaryDirectory() as root:
+                    (Path(root) / "lawful.toml").write_text(
+                        f'version = "{lawful.VERSION}"\n{table}charon = ["{option}"]\n')
+                    with self.assertRaisesRegex(ValueError, "remove " + option):
+                        lawful.config(Path(root))
 
 
 if __name__ == "__main__":

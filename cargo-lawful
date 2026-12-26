@@ -24,7 +24,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.24.0"
+VERSION = "0.25.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -34,6 +34,8 @@ PACKAGE_KEYS = {"charon", "aeneas", "features"}
 # are extracted apart from the package's others, and the options for them, used instead of the package's.
 PART_KEYS = {"claims", "charon", "aeneas"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
+# The options of Charon that cargo lawful derives and lawful.toml can not set, with their variants.
+DERIVED = ("--exclude", "--start-from")
 # The tables that no extraction depends on.
 REPORT_KEYS = {"coverage", "lint"}
 # The linters, in the order lint runs them.
@@ -329,9 +331,9 @@ def config(root):
         if not all(isinstance(a, str) for key in PACKAGE_KEYS for a in table.get(key, [])):
             raise ValueError(f"{CONFIG}: the keys of [package.{name}] are lists of strings")
     for options in [cfg, *tables.values(), *(p for t in tables.values() for p in t.get("part", {}).values())]:
-        if given := [a for a in options.get("charon", []) if a.split("=")[0] == "--exclude"]:
-            raise ValueError(f"{CONFIG}: remove {given[0]}: since 0.24.0 cargo lawful derives --exclude "
-                             "and accepts none")
+        if given := [a for a in options.get("charon", []) if a.startswith(DERIVED)]:
+            raise ValueError(f"{CONFIG}: remove {given[0]}: cargo lawful derives --exclude and "
+                             "--start-from, and accepts none")
     # [models] is one model directory, [[models]] a list of them; an empty table names none.
     models = cfg.setdefault("models", None)
     if models is None:
@@ -543,6 +545,55 @@ def laws(doc, trait_id):
     return names
 
 
+def assumed_traits(doc, functions):
+    """The traits named Assumed* that functions documented in doc are generic over, directly or as a
+    parent of such a trait: their paths, with their laws, which are what a claim over them assumes.
+    The laws are None for a trait of another crate, whose items doc does not hold."""
+    found, seen = {}, set()
+    nodes = [f["inner"]["function"]["generics"] for f in functions]
+    while nodes:
+        node = nodes.pop()
+        if isinstance(node, list):
+            nodes.extend(node)
+        if not isinstance(node, dict):
+            continue
+        nodes.extend(node.values())
+        trait_id = ((node.get("trait_bound") or {}).get("trait") or {}).get("id")
+        if trait_id is None or trait_id in seen:
+            continue
+        seen.add(trait_id)
+        trait = doc["index"].get(str(trait_id))
+        if trait and "trait" in trait["inner"]:
+            nodes.append(trait["inner"]["trait"]["bounds"])
+        known = doc["paths"].get(str(trait_id))
+        if known and known["path"][-1].startswith("Assumed"):
+            found["::".join(known["path"])] = laws(doc, trait_id)
+    return dict(sorted(found.items()))
+
+
+def assume_elsewhere(root, out, cfg, metadata, entries):
+    """Find the laws of the assumed traits that the claims of entries take from other packages of
+    the workspace."""
+    missing = {trait for entry in entries for module in entry["claims"]
+               for trait, found in module["assumes"].items() if found is None}
+    if not missing:
+        return
+    owners = {p["crate"]: p for p in packages(root, metadata, None)}
+    if unknown := sorted(t for t in missing if t.split("::")[0] not in owners):
+        raise ValueError(f"claims assume {', '.join(unknown)}: an Assumed trait must be one of the "
+                         "workspace, for its laws to be extracted")
+    chosen = [owners[crate] for crate in sorted({t.split("::")[0] for t in missing})]
+    document_packages(root, out, cfg, {p["name"]: p["features"] for p in chosen})
+    known = {}
+    for package in chosen:
+        doc = json.loads((out / "cargo/doc" / f"{package['crate']}.json").read_bytes())
+        known.update({"::".join(p["path"]): laws(doc, i) for i, p in doc["paths"].items()
+                      if p["crate_id"] == 0 and p["kind"] == "trait"})
+    for entry in entries:
+        for module in entry["claims"]:
+            module["assumes"].update({t: known[t] for t in module["assumes"] if t in missing})
+
+
 def discover(out, package):
     """The local, non-blanket implementations of Lawful* traits, resolved by the compiler."""
     doc = json.loads((out / "cargo/doc" / f"{package['crate']}.json").read_bytes())
@@ -593,7 +644,7 @@ def contract_paths(out, package):
 def claim_modules(out, package, module=CLAIMS_MODULE):
     """The claims of a package by module: the functions returning bool directly in each of its
     modules whose path ends with module (formal::claims), which #check_claims requires to be all
-    claims."""
+    claims. With the traits that they assume."""
     doc = json.loads((out / "cargo/doc" / f"{package['crate']}.json").read_bytes())
     suffix = module.split("::")
     found = []
@@ -611,9 +662,10 @@ def claim_modules(out, package, module=CLAIMS_MODULE):
             if "module" in inner:
                 walk(child_id, path + [child["name"]])
             elif "function" in inner and inner["function"]["sig"].get("output") == {"primitive": "bool"}:
-                functions.append(child["name"])
+                functions.append(child)
         if path[1:][-len(suffix):] == suffix and functions:
-            found.append(dict(module="::".join(path), claims=sorted(functions)))
+            found.append(dict(module="::".join(path), claims=sorted(f["name"] for f in functions),
+                              assumes=assumed_traits(doc, functions)))
 
     walk(doc["root"], [package["crate"]])
     return sorted(found, key=lambda m: m["module"])
@@ -750,12 +802,19 @@ def build_models(root, out, cfg, package=None):
     return options
 
 
+def assumed_laws(entry):
+    """The laws of the assumed traits of the claims, as pairs of a trait and a method."""
+    return sorted({(trait, law) for module in entry.get("claims", [])
+                   for trait, found in module["assumes"].items() for law in found})
+
+
 def law_includes(entry):
-    """The modules of the lawful traits defined in other crates, whose provided methods are the
-    laws: Charon translates the bodies of foreign items only when included."""
+    """The modules of the lawful and assumed traits defined in other crates, whose provided methods
+    are the laws: Charon translates the bodies of foreign items only when included."""
     local = entry["crate"] + "::"
-    return sorted({f"--include={i['trait'].rsplit('::', 1)[0]}::*" for i in entry["impls"]
-                   if "::" in i["trait"] and not i["trait"].startswith(local)})
+    traits = [i["trait"] for i in entry["impls"]] + [trait for trait, _ in assumed_laws(entry)]
+    return sorted({f"--include={trait.rsplit('::', 1)[0]}::*" for trait in traits
+                   if "::" in trait and not trait.startswith(local)})
 
 
 def tools_paths(cfg):
@@ -779,11 +838,13 @@ def implied_opaque(cfg):
 
 def charon_options(cfg, package, entry, models, derived):
     """The options of Charon on a package, after --dest-file: start from its lawful
-    implementations, contracts and modules of claims, with the options of lawful.toml (cfg is
-    the package's, package_cfg) and the derived ones."""
+    implementations, contracts, modules of claims and what the claims assume, with the options of
+    lawful.toml (cfg is the package's, package_cfg) and the derived ones."""
     starts = sorted({f"--start-from={{impl {i['trait']} for _}}" for i in entry["impls"]})
     starts += [f"--start-from={c}" for c in entry.get("contracts", [])]
     starts += [f"--start-from={m['module']}" for m in entry.get("claims", [])]
+    # No claim calls what it assumes, but the statement of its theorem names it.
+    starts += [f"--start-from={trait}::{law}" for trait, law in assumed_laws(entry)]
     return [*starts, *law_includes(entry), *implied_opaque(cfg), *models, *cfg["charon"],
             *derived, "--", "--locked", "--lib", "-p", package["name"], *features(cfg, package)]
 
@@ -2371,6 +2432,7 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
         if not entries:
             raise ValueError("found no implementation of a Lawful trait and no claim "
                              f"(functions returning bool in a module {claims_module})")
+        assume_elsewhere(root, out, cfg, metadata, entries.values())
         manifest = dict(inputs=inputs, packages=entries)
         save(manifest_path, manifest)
     else:

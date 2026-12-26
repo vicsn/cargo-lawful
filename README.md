@@ -225,7 +225,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.24.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.25.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -259,9 +259,7 @@ instance because they need an option that would change what the other proofs rea
 
 A table `[package.<name>]` keeps the includes and the assumptions of one package apart from
 those of the others: each extraction uses only its own (`init` writes the assumptions it derives
-to the workspace's `aeneas`). `charon` may also hold `--start-from` of implementations of lawful
-traits in dependencies, which rustdoc of the workspace does not show (see
-[Future work](#future-work)).
+to the workspace's `aeneas`).
 
 ### What cargo lawful derives
 
@@ -271,7 +269,10 @@ traits in dependencies, which rustdoc of the workspace does not show (see
 * `crates` of each `[[models]]`: the models of the [model directory](#models-of-dependencies)
   that cover every version of their crate the package uses. cargo lawful pins no models:
   without `[[models]]` or `--models`, it uses none.
-* The module of each lawful trait of another crate (`--include`), whose provided methods are the
+* Where the extraction starts (`--start-from`): the lawful implementations, contracts and modules of
+  claims of the package, and the laws of each trait named `Assumed*` that its claims are generic over,
+  which no claim calls. The trait may be of any package of the workspace.
+* The module of each lawful or assumed trait of another crate (`--include`), whose provided methods are the
   laws, and `--opaque` for each function of `-abstract-externals`.
 * The Charon options that make the extraction go through. `extract` repairs each failure of
   Charon, Aeneas, or Lean on the extraction with one option and extracts again, until Lean
@@ -291,7 +292,7 @@ traits in dependencies, which rustdoc of the workspace does not show (see
 `--exclude` comes first, before a trait that fails is hidden. cargo lawful follows the calls from where
 the extraction starts, and leaves out the methods of the trait that none of them reaches, or of a trait
 of the standard library only those that Aeneas names. Charon reports an error if a method that is left
-out is called after all. `lawful.toml` can not set `--exclude`.
+out is called after all. `lawful.toml` can set neither `--exclude` nor `--start-from`.
 
 It blames the item where a failure arises, not the items that fail because they use it, never
 leaves opaque a function of the crate under proof or an item where extraction starts, and stops
@@ -468,7 +469,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.24.0"
+version = "0.25.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
@@ -564,8 +565,8 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
 * `--transitive`: check the lawful implementations of the dependencies that a package reaches as
   well, such as Commonware's `N3f1` and `FixedEpocher` used by Tempo, by starting Charon from
   every implementation of a lawful trait in the translation. Rustdoc of the workspace does not
-  show them, so today each crate proves its own implementations (`cargo lawful check` in
-  Commonware), and a workspace that wants them checked again names them with `--start-from`.
+  show them, so each crate proves its own implementations (`cargo lawful check` in
+  Commonware).
 * Fewer assumptions: drop from `-abstract-externals` the functions that only calls no input
   reaches make, and assume of each function that it returns on the inputs the laws give it
   rather than on every input (a change to `#check_lawful`).

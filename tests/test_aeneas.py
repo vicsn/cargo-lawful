@@ -79,13 +79,15 @@ class AeneasBackend(unittest.TestCase):
             packages = {p["package"]: p for p in json.loads(result.stdout)["packages"]}
             self.assertEqual(packages["parent"]["impls"], [])
             self.assertEqual(packages["parent"]["claims"],
-                             [dict(module="parent::formal::claims", claims=["flip_twice"])])
+                             [dict(module="parent::formal::claims", claims=["flip_twice"],
+                                   assumes={})])
             [impl] = packages["child"]["impls"]
             self.assertEqual((impl["trait"], impl["implementation"]),
                              ("parent::LawfulToggle", "child::Switch"))
             # The child's claims are compiled only with cfg(lawful), which cargo lawful sets.
             self.assertEqual(packages["child"]["claims"],
-                             [dict(module="child::formal::claims", claims=["toggle_flips"])])
+                             [dict(module="child::formal::claims", claims=["toggle_flips"],
+                                   assumes={})])
 
     def test_claims_module_names_the_module_of_the_claims(self):
         with workspace_of(FIXTURE) as root:
