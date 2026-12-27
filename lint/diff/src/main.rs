@@ -13,7 +13,15 @@
 //!
 //!   lawful-diff --base REV [--ignore-feature NAME]... [--exempt-crate DIR]... [--exempt-file PATH]...
 //!   --report       print the changes of every crate, and exit 0
+//!
+//! --base takes a commit or a tree. With --functions instead, it lists the production functions of
+//! the given files, one per line as tab-separated fields: the file, the first and last line, `async`
+//! or `sync`, `fn`, `method` or `trait`, the inline modules around it, its name, and a digest
+//! of its tokens without doc comments:
+//!
+//!   lawful-diff --functions [--ignore-feature NAME]... PATH...
 
+mod functions;
 mod normalize;
 
 use normalize::{IGNORED_FEATURES, normalize};
@@ -81,6 +89,8 @@ fn crate_of(path: &str) -> Option<&str> {
 #[derive(Default)]
 struct Args {
     report: bool,
+    functions: bool,
+    paths: Vec<String>,
     base: String,
     ignored_features: Vec<String>,
     exempt_crates: BTreeSet<String>,
@@ -123,6 +133,14 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
             args.report = true;
             continue;
         }
+        if arg == "--functions" {
+            args.functions = true;
+            continue;
+        }
+        if args.functions && !arg.starts_with("--") {
+            args.paths.push(arg);
+            continue;
+        }
         let value = raw.next().ok_or_else(|| format!("{arg} needs a value"))?;
         match arg.as_str() {
             "--base" => args.base = value,
@@ -135,6 +153,9 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             _ => return Err(format!("unknown argument {arg}")),
         }
+    }
+    if args.functions {
+        return Ok(args);
     }
     if args.base.is_empty() {
         return Err("--base is required".into());
@@ -152,10 +173,49 @@ fn main() {
     }
 }
 
+/// Prints the production functions of the files, and the files that do not parse.
+fn list_functions(args: &Args) -> bool {
+    let mut ok = true;
+    for path in &args.paths {
+        if crate_of(path).is_none() {
+            continue;
+        }
+        let listed = fs::read_to_string(path)
+            .map_err(|err| err.to_string())
+            .and_then(|source| functions::functions(&source));
+        match listed {
+            Ok(found) => {
+                for function in found {
+                    println!(
+                        "{path}\t{}\t{}\t{}\t{}\t{}\t{}\t{:016x}",
+                        function.lines.0,
+                        function.lines.1,
+                        if function.is_async { "async" } else { "sync" },
+                        function.kind,
+                        function.modules.join("::"),
+                        function.name,
+                        function.digest
+                    );
+                }
+            }
+            Err(err) => {
+                ok = false;
+                eprintln!("{path}: cannot parse: {err}");
+            }
+        }
+    }
+    ok
+}
+
 fn run(args: Args) -> Result<bool, String> {
     IGNORED_FEATURES.get_or_init(|| args.ignored_features.clone());
+    if args.functions {
+        return Ok(list_functions(&args));
+    }
     let (base, exempt_crates, exempt_files) = (&args.base, &args.exempt_crates, &args.exempt_files);
-    let commit = format!("{base}^{{commit}}");
+    // A tree serves as well as a commit: cargo lawful lint diff --pr compares with the tree of the
+    // baseline after the changes of a pull request.
+    let commit = format!("{base}^{{tree}}");
     git(&["rev-parse", "--verify", "--quiet", &commit]).map_err(|_| {
         format!("baseline {base} is not in this clone; fetch its history (git fetch --unshallow)")
     })?;

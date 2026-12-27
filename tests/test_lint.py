@@ -131,6 +131,38 @@ class Diff(Workspace):
             self.assertEqual(code, 1)
             self.assertIn(f"STALE: {name} matches the baseline", out)
 
+    def test_the_changes_of_a_pull_request_are_no_violation(self):
+        changed = PRODUCTION.replace("1", "2")
+        self.write("src/lib.rs", changed)
+        self.git("add", "-A")
+        self.git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "the pull request")
+        request = self.git("rev-parse", "HEAD").strip()
+        self.write("src/lib.rs", changed + GATE)
+        self.assertEqual(self.lint("diff")[0], 1)
+        for revisions in (request, f"{self.base}..{request}"):
+            code, out = self.lint("diff", "--pr", revisions)
+            self.assertEqual(code, 0, out)
+            self.assertIn("0 crates differ", out)
+        # Another change of production is still a violation, and so is the request left out.
+        self.write("src/lib.rs", changed.replace("u8", "u16") + GATE)
+        code, out = self.lint("diff", "--pr", request)
+        self.assertEqual(code, 1)
+        self.assertIn("src/lib.rs: production change", out)
+        self.write("src/lib.rs", PRODUCTION + GATE)
+        self.assertEqual(self.lint("diff", "--pr", request)[0], 1)
+        self.assertIn("--pr is an option of lint diff", self.lint("layout", "--pr", request)[1])
+
+    def test_a_pull_request_that_does_not_apply(self):
+        self.write("src/lib.rs", PRODUCTION.replace("1", "2"))
+        self.git("add", "-A")
+        self.git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "upstream")
+        self.write("src/lib.rs", PRODUCTION.replace("1", "3"))
+        self.git("add", "-A")
+        self.git("-c", "user.name=a", "-c", "user.email=a@a", "commit", "-qm", "the pull request")
+        code, out = self.lint("diff", "--pr", "HEAD")
+        self.assertEqual(code, 1)
+        self.assertIn("do not apply to the baseline", out)
+
     def test_an_unknown_baseline_fails(self):
         self.base = "0" * 40
         self.configure()

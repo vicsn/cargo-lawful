@@ -91,10 +91,13 @@ fails the command. `Check.lean` states all this precisely.
   module `formal` beside the type when the type's crate depends on the trait's crate, and after
   the trait otherwise. A generic implementation keeps the generics and where clause of the
   implementation of the base. Traits without a base are listed for a human to implement.
+* `impact` lists the production functions that a change touches, and the claims that reach each
+  ([From a change to a claim](#from-a-change-to-a-claim)).
+* `probe` tells whether one function extracts, before there is a claim about it.
 * `track-claims` records, with private rustdoc JSON, every local, non-blanket implementation of a
   `Lawful*` trait in the selected packages, their claims and their [contracts](#contracts), in
   `manifest.json`. Packages with neither an implementation nor a claim are skipped.
-* `extract` translates each such package with Charon, starting from its lawful implementations,
+* `extract` tracks the claims again if the source changed since, and translates each such package with Charon, starting from its lawful implementations,
   contracts and modules of claims and swapping in the [models](#models-of-dependencies), then
   with Aeneas into `gen/<package>/`, repairing each failure with a
   [derived option](#what-cargo-lawful-derives) until Lean builds the extraction. For a package
@@ -105,10 +108,16 @@ fails the command. `Check.lean` states all this precisely.
 * `coverage` reports [claim coverage](#claim-coverage) from a current extraction.
 * `lint` runs the [linters](#linters).
 * `status` reports whether the extraction and the proofs are current.
-* `check` runs `track-claims`, `extract` and `prove` in order and stops on the first
-  failure.
+* `check` runs `track-claims`, `extract` and `prove` in order. A package or part that does not extract,
+  or whose proofs do not build, leaves the verdicts of the others: the command reports them all, then
+  fails.
 
-Each command but `lint` requires the directory of the proofs, `--artifacts PATH` or `artifacts` of
+`-p PACKAGE` selects packages. `--part NAME` selects a [part](#configuration) of them, and `--claim NAME`
+the package or part that holds one claim, whose verdict alone is printed. `prove --module NAME` builds
+only the module `<Lib>.NAME` of the proofs and what it imports: it is the quick way to iterate on one
+file, and checks no claim.
+
+Each command but `lint`, `impact` and `probe` requires the directory of the proofs, `--artifacts PATH` or `artifacts` of
 `lawful.toml`, and accepts
 `--output-dir PATH` for a dedicated empty or previously initialized directory for everything
 else. The default is Cargo's target directory plus `lawful/`. The extraction is written there
@@ -127,6 +136,54 @@ the proofs, such as the modules of claims, can be compiled with `#[cfg(lawful)]`
 the `unexpected_cfgs` lint with `check-cfg = ["cfg(lawful)"]`. It also caps lints at warnings
 (`--cap-lints warn`), so that a workspace that denies warnings, such as code only the proofs use,
 still extracts.
+
+## From a change to a claim
+
+A change to production, such as a pull request, asks two questions: which proved claims does it
+touch, and what should now be claimed that is not? Two commands answer them from the source, before
+any claim is written.
+
+```sh
+cargo lawful impact main            # the working tree against a revision
+cargo lawful impact v1.2..v1.3      # one revision against another
+cargo lawful impact                 # against the baseline of [lint.diff]
+```
+
+`impact` lists every production function whose code differs. Changes of comments and formatting are
+counted and left out, as are formal modules and tests. It reads the traces of the last
+`cargo lawful coverage`, and says for each function:
+
+* **Reached by claims**: the claims that run it, and those that rely on it through a
+  [refinement](#claim-coverage). The change may have made them false, or made them say too little:
+  prove them again, and read their statements against the new code.
+* **Reached by no claim**: nothing is proved of it. It marks the `async` ones, and those whose model
+  is only tested against production.
+* **No longer there**: a claim or model that named it is out of date.
+
+If the traces are of another source, it matches functions by name and says so; without traces, or
+without a `lawful.toml`, it lists the functions alone. `--json` prints the report as JSON.
+
+```sh
+cargo lawful probe storage/src/freezer.rs:120            # the function at a line, as impact prints it
+cargo lawful probe -p my-crate 'crate::freezer::_::put'  # or a pattern of Charon
+```
+
+`probe` extracts one function with the options of its package (and of `--part NAME`), as if a claim
+called it, and reports what that takes: `Extracts`, with the options it had to derive and the
+functions it calls that stay opaque, or the failure of Charon, Aeneas or Lean with a hint when it is
+a known one. It takes seconds to minutes, writes beside the package's extraction (in
+`<output>/gen/<package>@probe`), and changes neither the workspace nor `lawful.toml`. An `async`
+function is tried like any other, with a note.
+
+So the loop for a change is:
+
+1. `impact`: list what changed. For each function, write down what could go wrong if it were wrong.
+2. Rank by that risk, not by which is easiest. `probe` the candidates: one that does not extract
+   needs a claim on a function it calls, or a model with a claim or a test that links it to
+   production, and the report says which.
+3. State each claim on production's function, and run it as a test on the code before the change: a
+   claim that also holds there says nothing about the change.
+4. `check --claim NAME` until it is proved, then `coverage --check` and `lint`.
 
 ## Claim coverage
 
@@ -148,7 +205,7 @@ All keys below are optional.
 
 ```toml
 [coverage]
-packages = ["other-library"] # additional workspace libraries to document
+packages = ["other-library"] # more workspace libraries to document, beside those the claims reach
 
 [[coverage.refinements]]     # a claim that proves a model to match a public function
 module = "my_crate::formal::claims"
@@ -209,6 +266,11 @@ exempt-crates = ["my-crate"]       # optional: directories of crates that may st
 exempt-files = ["other/src/a.rs"]  # optional
 ```
 
+`lint diff --pr REV` (or `--pr A..B`) is for a branch that holds a pull request beside the formal
+modules: production must then be the baseline's after the changes of the commit `REV`, so that the
+request's own changes are no violation and any other is. It fails if those changes do not apply to
+the baseline; merge upstream and move the baseline then.
+
 An exemption of a crate or file that matches the baseline is an error, so that the lists only shrink.
 Neither `[lint]`, `[coverage]` nor a comment of `lawful.toml` is an input of the extraction: changing them
 does not require another.
@@ -222,7 +284,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.28.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.29.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",
@@ -286,6 +348,10 @@ Each ⚠️ is an assumption: say in a comment why it holds.
 | `--inline=<function>` | a function does not extract by itself, but does in its callers | nothing for a function; ⚠️ for a provided method of a trait, that the implementations which override it do the same |
 | `-abstract-externals <function>` (Aeneas) | a law needs an opaque function to return, and its body is too deep to include | ⚠️ it returns on every input, and its result depends only on its arguments |
 
+* **Unmatched.** `extract` reports an `--include`, `--inline` or `--inline-mut` whose pattern names no
+  item of the translation, with the items of the same last name: Charon accepts such an option and
+  does nothing. The usual cause is a method named by its trait, where the body is in an
+  implementation (`rate::_::supports`, not `rate::Rate::supports`).
 * **Patterns.** An item is a path. `_` matches any element of it, and `{impl <trait> for <type>}` an implementation;
   `-abstract-externals` only takes `_` for these, and implies `--opaque`. A pattern covers what the item
   contains, and the most precise one wins: `--opaque=a::b` with `--include=a::b::f` extracts only `f` of `a::b`.
@@ -334,6 +400,9 @@ too. [Assumptions](#assumptions) tells how to choose between an include and an a
 the extraction starts, and leaves out the methods of the trait that none of them reaches, or of a trait
 of the standard library only those that Aeneas names. Charon reports an error if a method that is left
 out is called after all.
+
+For a failure it knows but cannot repair, it prints a hint: for instance to try `--mir=elaborated`
+when Aeneas rejects a loop with "Breaks to outer loops".
 
 It blames the item where a failure arises, not the items that fail because they use it, never
 leaves opaque a function of the crate under proof or an item where extraction starts, and stops
@@ -477,8 +546,8 @@ the extraction in target/lawful/gen/<package>.
 Run cargo lawful check -p <package> --artifacts <dir>. Without proofs, it writes Holds.lean and
 Contracts.lean in <dir>/<Lib>, with lawful_auto where it closes a goal and skip elsewhere.
 Write the proofs there, in as many files as you like (library <Lib>). Iterate with cargo lawful
-prove -p <package> --artifacts <dir>, or faster with lake env lean <Lib>/File.lean in
-target/lawful/lean, then copy the file back. Try lawful_auto on each lemma and have first; then step*, scalar_tac, simp only
+prove -p <package> --artifacts <dir>, or faster on one file with cargo lawful prove -p <package>
+--module <File>, which checks no claim. Try lawful_auto on each lemma and have first; then step*, scalar_tac, simp only
 with narrow lemma lists and the .eq_1 unfolding of loop definitions. Name huge instance terms
 with abbrevs. Delegate hard independent lemmas with their statements fixed.
 
@@ -529,7 +598,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.28.0"
+version = "0.29.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify

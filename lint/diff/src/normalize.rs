@@ -166,7 +166,7 @@ fn simplify(meta: &Meta) -> Simplified {
 }
 
 /// Whether a `cfg` attribute among `attrs` is false in the shipping build.
-fn gated(attrs: &[Attribute]) -> bool {
+pub(crate) fn gated(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path().is_ident("cfg")
             && attr
@@ -196,7 +196,7 @@ fn item_attrs(item: &Item) -> &[Attribute] {
     }
 }
 
-fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
+pub(crate) fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
     match item {
         ImplItem::Const(i) => &i.attrs,
         ImplItem::Fn(i) => &i.attrs,
@@ -206,7 +206,7 @@ fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
     }
 }
 
-fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
+pub(crate) fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
     match item {
         TraitItem::Const(i) => &i.attrs,
         TraitItem::Fn(i) => &i.attrs,
@@ -217,20 +217,20 @@ fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
 }
 
 /// The parts of a `stability_scope!(LEVEL [, cfg(predicate)] { items })` invocation.
-struct Scope {
-    header: TokenStream,
-    predicate: Option<Meta>,
-    items: Vec<Item>,
+pub(crate) struct Scope {
+    pub(crate) header: TokenStream,
+    pub(crate) predicate: Option<Meta>,
+    pub(crate) items: Vec<Item>,
 }
 
-fn is_scope(mac: &syn::Macro) -> bool {
+pub(crate) fn is_scope(mac: &syn::Macro) -> bool {
     mac.path
         .segments
         .last()
         .is_some_and(|segment| segment.ident == "stability_scope")
 }
 
-fn parse_scope(tokens: TokenStream) -> Option<Scope> {
+pub(crate) fn parse_scope(tokens: TokenStream) -> Option<Scope> {
     let tokens: Vec<TokenTree> = tokens.into_iter().collect();
     let (TokenTree::Group(body), header) = tokens.split_last()? else {
         return None;
@@ -263,7 +263,7 @@ fn parse_scope(tokens: TokenStream) -> Option<Scope> {
     })
 }
 
-fn item_gated(item: &Item) -> bool {
+pub(crate) fn item_gated(item: &Item) -> bool {
     if gated(item_attrs(item)) {
         return true;
     }

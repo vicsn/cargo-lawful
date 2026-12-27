@@ -27,7 +27,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.28.0"
+VERSION = "0.29.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -47,6 +47,8 @@ DROPS = ("-assume-pure-drop", "-ignore-drop-code")
 REPORT_KEYS = {"coverage", "lint"}
 # The linters, in the order lint runs them.
 LINTERS = ("layout", "diff")
+# What ends the name of the entry that probe extracts, beside the entry of its package or part.
+PROBE = "@probe"
 BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
@@ -292,11 +294,13 @@ def check_reports(cfg):
                     [("ignored-features", list), ("exempt-crates", list), ("exempt-files", list)])
 
 
-def config(root):
+def config(root, missing_ok=False):
+    """The configuration of lawful.toml. With missing_ok, a workspace without one gets the defaults,
+    for the commands that serve before there is a claim."""
     path = root / CONFIG
-    if not path.is_file():
+    if not path.is_file() and not missing_ok:
         raise ValueError(f"no {CONFIG} at the workspace root {root}")
-    cfg = tomllib.loads(path.read_text())
+    cfg = tomllib.loads(path.read_text()) if path.is_file() else dict(version=VERSION)
     if "proofs" in cfg:
         raise ValueError(f"{CONFIG}: [proofs] is gone since 0.14.0: set artifacts = \"<dir>\" or "
                          "pass --artifacts <dir>, the directory of the proofs (each package's in "
@@ -430,7 +434,7 @@ def package_cfg(cfg, name):
     """The configuration of one package, or of its part <name>.<part>: the options of Charon and
     Aeneas of the workspace and of its table [package.<name>] or [package.<name>.part.<part>],
     the features of the package's table or else of the workspace, and whether to silence tracing."""
-    name, _, part = name.partition(".")
+    name, _, part = name.removesuffix(PROBE).partition(".")
     table = cfg["package"].get(name, {})
     if part:
         table = dict(table, charon=[], aeneas=[]) | table["part"][part]
@@ -997,6 +1001,8 @@ def extract(root, out, cfg, package, entry, derived=()):
         if code:
             progress.clear()
             raise ValueError(f"Charon failed on {package['name']} (exit {code})")
+        progress.clear()
+        warn_unmatched(cfg, kept)
         # Aeneas still writes the files when it fails to translate a body, which it replaces
         # with sorry: install them and report the failure, so that it stays visible.
         code = run(root, aeneas, *AENEAS, *cfg["aeneas"],
@@ -1269,10 +1275,22 @@ def scaffold(root, out, cfg, entry, contracts=None):
            f"{len(proved)} closed by lawful_auto")
 
 
-def prove(root, out, cfg, entries):
+def prove(root, out, cfg, entries, claim=None, module=None):
+    """Build the proofs of each entry and report every implementation and claim, or only claim.
+    The entries are built one by one, so that the proofs of one that fail leave the verdicts of
+    the others. With module, build only that module of the proofs, which checks no claim."""
     lean = project(root, out, cfg, entries)
+    failures = [e["package"] for e in entries if not prove_entry(lean, e, claim, module)]
+    if failures:
+        raise ValueError("the Lean build failed or a proof uses sorry"
+                         + (f": {', '.join(failures)}" if len(entries) > 1 else ""))
+
+
+def prove_entry(lean, entry, claim, module):
+    entries = [entry]
+    target = f"{entry['lib']}.{module}" if module else entry["lib"]
     progress = Progress("Proving")
-    code, output = stream(lean, ["lake", "build"], dict(os.environ), progress)
+    code, output = stream(lean, ["lake", "build", target], dict(os.environ), progress)
     progress.clear()
     failed = bool(code or re.search(r"declaration uses .sorry|^error", output, re.M))
     errors = "\n".join(re.findall(
@@ -1293,6 +1311,9 @@ def prove(root, out, cfg, entries):
             if (lean / path).is_file():
                 blame += "\n" + (lean / path).read_text()
     listed = set()
+    if module and not failed:
+        status("Built", f"{target}: its proofs build, which checks no claim; run prove without --module")
+        return True
     for found in found_all:
         inst = found["instance"]
         if not found["laws"] or inst in listed:
@@ -1310,13 +1331,15 @@ def prove(root, out, cfg, entries):
     # One line per claim. #check_claims names the claim it rejects; a proof that does not build
     # names it in its theorem.
     for entry in entries:
-        for module in entry.get("claims", []):
-            for c in module["claims"]:
-                listed.add(f"{module['module']}::{c}")
-                line = f"claim {module['module']}::{c}"
+        for found in entry.get("claims", []):
+            for c in found["claims"]:
+                listed.add(f"{found['module']}::{c}")
+                line = f"claim {found['module']}::{c}"
+                if claim and claim not in (c, f"{found['module']}::{c}"):
+                    continue
                 if not failed:
                     status("Proved", line)
-                elif f"{lean_name(module['module'])}.{c}" in blame or f" {c}.holds" in blame:
+                elif f"{lean_name(found['module'])}.{c}" in blame or f" {c}.holds" in blame:
                     status("Failed", line, "1;31")
                 else:
                     status("Unchecked", line, "1;33")
@@ -1326,7 +1349,8 @@ def prove(root, out, cfg, entries):
                 status("Failed", f"the proofs of {entry['package']} do not build", "1;31")
         if not VERBOSE:
             show_failure(errors or output)
-        raise ValueError("the Lean build failed or a proof uses sorry")
+        hints(output)
+    return not failed
 
 
 # The Anneal backend. Anneal checks one selected function of a crate without dependencies against
@@ -2032,6 +2056,7 @@ def derive_and_extract(root, out, cfg, package, entry):
                 for line in diagnosis.stuck:
                     status("Unrepaired", line, "1;31")
                 show_failure(output)
+                hints(output)
                 raise ValueError(f"{failure}, and no derived option repairs it")
             options += list(diagnosis.repairs)
             save(path, saved)
@@ -2530,7 +2555,8 @@ def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE, 
     status("Initialized", f"{path}: {len(patterns)} assumptions (-abstract-externals) to review")
 
 
-def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_module=CLAIMS_MODULE):
+def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_module=CLAIMS_MODULE,
+             parts=None, claim=None, module=None):
     """Run action on the selected packages. The proofs of a package are the Lean library
     <artifacts>/<Lib>, which is not an input of the extraction."""
     inputs = dict(source=fingerprint(root, sources(root, out, artifacts),
@@ -2538,7 +2564,10 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
                   bundle=fingerprint(BUNDLE, files(BUNDLE)), models=model_inputs(root, cfg))
     chosen = packages(root, metadata, selected)
     manifest_path = out / "manifest.json"
-    if action in ("track-claims", "check"):
+    # extract tracks the claims again when the source changed since they were tracked.
+    tracked = load(manifest_path) if action == "extract" else None
+    if action in ("track-claims", "check") or (
+            action == "extract" and (not tracked or tracked["inputs"] != inputs)):
         manifest_path.unlink(missing_ok=True)
         entries = {}
         document(root, out, cfg, chosen)
@@ -2569,8 +2598,18 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
     if selected and len({manifest["packages"][n]["cargo"] for n in names}) != len(set(selected)):
         raise ValueError("a selected package has no tracked lawful implementation or claim: "
                          "rerun track-claims")
+    if parts:
+        known = sorted({n.partition(".")[2] for n in names} - {""})
+        if unknown := sorted(set(parts) - set(known)):
+            raise ValueError(f"no part {', '.join(unknown)} among the tracked parts: {', '.join(known) or 'none'}")
+        names = [n for n in names if n.partition(".")[2] in parts]
+    if claim:
+        names = [n for n in names for m in manifest["packages"][n]["claims"]
+                 if any(claim in (c, f"{m['module']}::{c}") for c in m["claims"])]
+        if not names:
+            raise ValueError(f"no tracked claim {claim}")
     entries = [dict(manifest["packages"][n], proofs=str(artifacts / manifest["packages"][n]["lib"]))
-               for n in names]
+               for n in dict.fromkeys(names)]
     by_name = {p["name"]: p for p in chosen}
     receipt_path, report_path = out / "extraction.json", out / "report.json"
 
@@ -2609,22 +2648,35 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
         receipt = load(receipt_path) or {}
         if receipt.get("inputs") != inputs:
             receipt = dict(inputs=inputs, generated={})
+        failed = {}
         for entry in entries:
-            receipt["generated"].pop(entry["package"], None)
-            save(receipt_path, receipt)
-            if cfg["backend"] == "anneal":
-                receipt["generated"][entry["package"]] = anneal_extract(out, cfg, entry, proofs_of(entry))
+            try:
+                receipt["generated"].pop(entry["package"], None)
                 save(receipt_path, receipt)
-                continue
-            receipt["generated"][entry["package"]] = derive_and_extract(
-                root, out, cfg, by_name[entry["cargo"]], entry)
-            save(receipt_path, receipt)
-            fresh, trial = not proofs_of(entry).exists(), None
-            if entry.get("contracts"):
-                trial = scaffold_contracts(root, out, cfg, entry)
-            if fresh:
-                scaffold(root, out, cfg, entry, trial)
-        result["extracted"] = True
+                if cfg["backend"] == "anneal":
+                    receipt["generated"][entry["package"]] = anneal_extract(out, cfg, entry, proofs_of(entry))
+                    save(receipt_path, receipt)
+                    continue
+                receipt["generated"][entry["package"]] = derive_and_extract(
+                    root, out, cfg, by_name[entry["cargo"]], entry)
+                save(receipt_path, receipt)
+                fresh, trial = not proofs_of(entry).exists(), None
+                if entry.get("contracts"):
+                    trial = scaffold_contracts(root, out, cfg, entry)
+                if fresh:
+                    scaffold(root, out, cfg, entry, trial)
+            except (ValueError, subprocess.CalledProcessError) as error:
+                # The other packages and parts are still extracted and proved.
+                if len(entries) == 1:
+                    raise
+                failed[entry["package"]] = str(error)
+                status("Failed", f"the extraction of {entry['package']}: {error}", "1;31")
+        if failed:
+            result["failed"] = failed
+            entries[:] = [e for e in entries if e["package"] not in failed]
+            if action == "extract" or not entries:
+                raise ValueError(f"the extraction of {', '.join(failed)} failed")
+        result["extracted"] = not failed
     if action in ("prove", "check"):
         receipt, current = load(receipt_path) or {}, state()
         if receipt.get("inputs") != inputs or any(
@@ -2635,7 +2687,9 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
         if cfg["backend"] == "anneal":
             anneal_prove(out, cfg, entries, proofs_of)
         else:
-            prove(root, out, cfg, entries)
+            prove(root, out, cfg, entries, claim, module)
+        if module:
+            return result
         report = load(report_path) or {}
         if report.get("inputs") != inputs:
             report = dict(inputs=inputs, generated={}, proofs={})
@@ -2643,6 +2697,8 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
         report["proofs"].update(before["proofs"])
         save(report_path, report)
         result["proved"] = True
+        if result.get("failed"):
+            raise ValueError(f"the extraction of {', '.join(result['failed'])} failed; the rest is proved")
     return result
 
 
@@ -2699,6 +2755,12 @@ def coverage(root, out, cfg, metadata, entries, args):
     names = [e["cargo"] for e in entries]
     if not args.reverse:
         names.extend(options.get("packages", []))
+        # The libraries of the workspace that the claims reach are documented too, so that a claim
+        # which calls into another crate needs no entry in coverage.packages.
+        workspace = {p["crate"]: p["name"] for p in packages(root, metadata, None)}
+        reached = {line.split("\t")[2].split("::", 1)[0] for path in traces.values()
+                   for line in path.read_text().splitlines() if line.count("\t") == 6}
+        names.extend(workspace[c] for c in sorted(reached) if c in workspace)
     libs = packages(root, metadata, sorted(set(names)))
     docs = dest / "cargo"
     run(root, "cargo", "doc", "--locked", "--lib", "--no-deps", "--target-dir", docs,
@@ -2736,6 +2798,436 @@ def coverage(root, out, cfg, metadata, entries, args):
         raise ValueError("reverse coverage failed")
 
 
+# Hints for the failures that no derived option repairs: what has worked on them.
+HINTS = [
+    (r"Breaks to outer loops are not supported",
+     "Aeneas can not structure this loop: try --mir=elaborated in charon of the package's table"),
+    (r"failed to synthesize(?:.*\n){0,3}?.*Discriminant",
+     "Lean has no Discriminant instance for an enum that the code compares through a helper of the "
+     "standard library (Result::is_err, a derived Ord): leave the helper opaque with --opaque=<item> "
+     "if no proof reads it, or call a modeled one (is_ok) in formal code"),
+    (r"Found unexpected constant: \(\)",
+     "Aeneas does not translate an inlined Iterator method that breaks with ControlFlow<(), ()> "
+     "(any, all, find): remove its --inline, and state the claim on the path before the call"),
+    (r"can't find crate for",
+     "the cache of Charon is stale: delete <output>/cache/charon and extract again"),
+    (r"(?i)\bcoroutine\b|async (?:fn|block|closure)s? (?:is|are) not supported",
+     "Charon and Aeneas translate no async code: state the claim on a synchronous function that it "
+     "calls, or on a model that another claim or a test links to production"),
+]
+
+
+HINTED = set()
+
+
+def hints(output):
+    """What to try on a failure, when its output is one we know."""
+    for pattern, advice in HINTS:
+        if advice not in HINTED and re.search(pattern, output):
+            HINTED.add(advice)
+            status("Hint", advice, "1;36")
+
+
+# The options of Charon that bring in a body: one whose pattern names no item of the translation
+# does nothing. An --opaque that names nothing leaves nothing out, which is what it asks for.
+MATCHED = ("--include", "--inline", "--inline-mut")
+WARNED = set()
+
+
+def pattern_elements(pattern):
+    """The elements of a name pattern: its parts between ::, outside brackets."""
+    out, depth, current, i = [], 0, "", 0
+    while i < len(pattern):
+        c = pattern[i]
+        if depth == 0 and pattern.startswith("::", i):
+            out.append(current)
+            current, i = "", i + 2
+            continue
+        depth += (c in "{<([") - (c in "}>)]" and not pattern.endswith("->", 0, i + 1))
+        current += c
+        i += 1
+    return out + [current]
+
+
+def pattern_matches(pattern, name):
+    """Whether a name pattern of Charon covers the item named name (as the translation names it):
+    _ matches any element, {impl ...} an implementation, * the rest, and a pattern covers what
+    its item contains."""
+    for i, element in enumerate(pattern_elements(pattern)):
+        if element == "*":
+            return True
+        if i >= len(name):
+            return False
+        ident = name[i]["Ident"][0] if "Ident" in name[i] else None
+        if element == "_":
+            continue
+        if element.startswith("{"):
+            if ident is not None:
+                return False
+        elif ident != element.split("<")[0]:
+            return False
+    return True
+
+
+def item_names(crate):
+    """The names of the items of a translation, and of the methods of its traits."""
+    names = [d["item_meta"]["name"] for key in ("fun_decls", "type_decls", "trait_decls",
+                                                "trait_impls", "global_decls")
+             for d in crate.get(key, []) if d]
+    names += [m["skip_binder"]["item_meta"]["name"] for t in crate.get("trait_decls", []) if t
+              for m in t.get("methods", []) if m and "item_meta" in m.get("skip_binder", {})]
+    return names
+
+
+def unmatched_patterns(options, crate):
+    """The options among --include, --inline and --inline-mut whose pattern covers no item
+    of the translation, each with the items of the same last name: an option that names nothing
+    changes nothing, and Charon does not say so."""
+    names = item_names(crate)
+    found = []
+    for option in options:
+        verb, given, pattern = option.partition("=")
+        if verb not in MATCHED or not given or any(pattern_matches(pattern, n) for n in names):
+            continue
+        last = pattern_elements(pattern)[-1].split("<")[0]
+        near = sorted({name_pattern(n) for n in names if n and n[-1].get("Ident", [None])[0] == last})
+        found.append((option, near[:4]))
+    return found
+
+
+def warn_unmatched(cfg, llbc):
+    options = [o for o in cfg["charon"] if o.startswith(MATCHED) and o not in WARNED]
+    # A probe starts elsewhere than the claims that the options were written for.
+    if not options or not llbc.exists() or cfg.get("probe"):
+        return
+    for option, near in unmatched_patterns(options, json.loads(llbc.read_bytes())["translated"]):
+        WARNED.add(option)
+        status("Unmatched", f"{option} names no item of the translation"
+               + (f"; did you mean {', '.join(near)}?" if near else
+                  ": nothing that the extraction reaches has this path"), "1;33")
+
+
+def production_functions(out, directory, paths, cfg):
+    """The production functions of the Rust files paths of directory, by file: dicts of name (as
+    coverage displays it), start and end (lines), is_async, kind (fn, method or trait) and modules
+    (the inline modules around it) and digest (of its tokens without comments). Files of formal modules, tests and benchmarks have none."""
+    found = {}
+    if not paths:
+        return found
+    command = ["cargo", "run", "--quiet", "--release", "--locked",
+               "--manifest-path", BUNDLE / "lint/diff/Cargo.toml", "--target-dir", out / "lint", "--"]
+    for feature in (cfg or {}).get("lint", {}).get("diff", {}).get("ignored-features", []):
+        command += ["--ignore-feature", feature]
+    result = subprocess.run([str(a) for a in [*command, "--functions", *paths]], cwd=directory,
+                            env={**os.environ, "RUSTFLAGS": ""}, capture_output=True, text=True)
+    if result.returncode not in (0, 1):
+        raise ValueError(f"listing the functions failed: {result.stderr.strip()[-2000:]}")
+    for line in result.stderr.splitlines():
+        if "cannot parse" in line:
+            status("Skipped", line, "1;33")
+    for line in result.stdout.splitlines():
+        path, start, end, mode, kind, modules, name, digest = line.split("\t")
+        found.setdefault(path, []).append(dict(
+            name=name, start=int(start), end=int(end), is_async=mode == "async", kind=kind,
+            modules=[m for m in modules.split("::") if m], digest=digest))
+    return found
+
+
+HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+
+
+def changed_lines(root, base, head):
+    """The lines of each Rust file that differ between base and head (the working tree without
+    head), as ranges of the lines of head with whether head has them: a deletion is the two lines
+    around it, which head only kept."""
+    text = run(root, "git", "diff", "--no-renames", "--no-ext-diff", "--unified=0", "--relative",
+               base, *([head] if head else []), "--", "*.rs", capture=True)
+    changed, path = {}, None
+    for line in text.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else None
+        elif path and (match := HUNK.match(line)):
+            start, count = int(match[1]), int(match[2] if match[2] is not None else 1)
+            changed.setdefault(path, []).append(
+                (start, start + count - 1, True) if count else (start, start + 1, False))
+    if not head:
+        for path in run(root, "git", "ls-files", "--others", "--exclude-standard", "--", "*.rs",
+                        capture=True).splitlines():
+            changed[path] = [(1, sys.maxsize, True)]
+    return changed
+
+
+def read_traces(out):
+    """The traces that cargo lawful coverage left: the functions each claim reaches, and how each
+    claim is linked to production."""
+    rows, links = [], {}
+    for path in sorted((out / "coverage").glob("*.tsv")):
+        if path.name == "public.tsv":
+            for line in path.read_text().splitlines():
+                fields = line.split("\t", 2)
+                if len(fields) == 3:
+                    links[fields[0], fields[1]] = fields[2]
+            continue
+        module = path.stem.replace(".", "::")
+        for line in path.read_text().splitlines():
+            fields = line.split("\t")
+            if len(fields) == 7 and fields[4].isdigit() and fields[5].isdigit():
+                rows.append(dict(module=module, claim=fields[0], rust=fields[2], file=fields[3],
+                                 start=int(fields[4]), stop=int(fields[5])))
+    return rows, links
+
+
+def reaching(function, path, rows, exact):
+    """The claims whose trace reaches the function of path: by its lines if the traces are of this
+    source, and otherwise by its name and the name of its type."""
+    simple = function["name"].rsplit("::", 1)[-1]
+    owner = re.match(r"<?(\w+)", function["name"])[1] if function["kind"] == "method" else ""
+    found = set()
+    for row in rows:
+        if row["file"] != path:
+            continue
+        if exact:
+            hit = row["start"] <= function["end"] and function["start"] <= row["stop"]
+        else:
+            hit = row["rust"].rsplit("::", 1)[-1] == simple and owner in row["rust"]
+        if hit:
+            found.add((row["module"], row["claim"]))
+    return sorted(found)
+
+
+def impact(root, out, cfg, revisions, current, as_json):
+    """Report the production functions that differ between two revisions, and for each the claims
+    that reach it, how they are linked to production, or that none does."""
+    base, _, head = revisions.partition("..")
+    changed = changed_lines(root, base, head or None)
+
+    def checkout(revision, directory):
+        for path in changed:
+            shown = subprocess.run(["git", "show", f"{revision}:./{path}"], cwd=root, capture_output=True)
+            if not shown.returncode:
+                (directory / path).parent.mkdir(parents=True, exist_ok=True)
+                (directory / path).write_bytes(shown.stdout)
+        return directory
+
+    with tempfile.TemporaryDirectory(dir=out) as before, tempfile.TemporaryDirectory(dir=out) as after:
+        listed = production_functions(out, checkout(head, Path(after)) if head else root,
+                                      sorted(changed), cfg)
+        # A function whose tokens are those of base differs only in comments or formatting.
+        before = production_functions(out, checkout(base, Path(before)), sorted(changed), cfg)
+    old = {(path, *f["modules"], f["name"], f["digest"]) for path, found in before.items() for f in found}
+    kept = {(path, *f["modules"], f["name"]) for path, found in listed.items() for f in found}
+    removed = sorted({f"{f['name']} of {path}" for path, found in before.items() for f in found
+                      if (path, *f["modules"], f["name"]) not in kept})
+    rows, links = read_traces(out)
+    exact = current and not head
+    refinements = (cfg or {}).get("coverage", {}).get("refinements", [])
+    report, comments = [], 0
+    for path in sorted(changed):
+        for function in listed.get(path, []):
+            touched = [added for start, end, added in changed[path]
+                       if start <= function["end"] and function["start"] <= end]
+            if not touched:
+                continue
+            if (path, *function["modules"], function["name"], function["digest"]) in old:
+                comments += any(touched)
+                continue
+            claims = reaching(function, path, rows, exact)
+            # A model of the function that claims run, which only tests compare with it.
+            tested = sorted(claim for (_, claim), link in links.items() if any(
+                part.strip().endswith("TESTED ONLY") and f"`{function['name']}`" in part
+                for part in link.split(";")))
+            through = {}
+            for refinement in refinements:
+                if (refinement["module"], refinement["claim"]) in claims:
+                    mark = f"(`{refinement['claim']}`)"
+                    through[refinement["claim"]] = sorted(
+                        claim for (module, claim), link in links.items()
+                        if module == refinement["module"] and mark in link)
+            report.append(dict(
+                function=function["name"], file=path, lines=[function["start"], function["end"]],
+                is_async=function["is_async"], tested=tested,
+                claims=[dict(module=m, claim=c, link=links.get((m, c), "")) for m, c in claims],
+                through=through))
+    outside = sorted(path for path in changed if path not in listed)
+    if as_json:
+        print(json.dumps(dict(base=base, head=head or None, traces="current" if exact else
+                              "stale" if rows else "none", functions=report, only_comments=comments,
+                              removed=removed,
+                              other_files=outside),
+                         indent=2))
+        return
+    reached = [r for r in report if r["claims"]]
+    unreached = [r for r in report if not r["claims"]]
+    print(f"{len(report)} production functions differ between {base} and {head or 'the working tree'}, "
+          f"in {len({r['file'] for r in report})} files"
+          + (f" ({comments} more only in comments)" if comments else ""))
+    if not rows:
+        print("No traces of claims: run cargo lawful check and cargo lawful coverage to learn which "
+              "claims reach them.")
+    elif not exact:
+        print("The traces of claims are not of this source: functions are matched by name. Run cargo "
+              "lawful check and cargo lawful coverage for the lines.")
+
+    def where(r):
+        return f"{r['file']}:{r['lines'][0]}-{r['lines'][1]}"
+
+    if reached:
+        print("\nReached by claims (prove these again, and see whether their statements still say enough):")
+    for r in reached:
+        print(f"  {r['function']}  {where(r)}")
+        for module in sorted({c["module"] for c in r["claims"]}):
+            names = [c["claim"] for c in r["claims"] if c["module"] == module]
+            print(f"    {len(names)} claim{'s'[:len(names) != 1]} of {module} run{'s'[:len(names) == 1]} it: "
+                  f"{', '.join(names)}")
+        for claim, dependents in r["through"].items():
+            if dependents:
+                print(f"    {len(dependents)} more rely on it through the refinement {claim}: "
+                      f"{', '.join(dependents)}")
+    if unreached:
+        print("\nReached by no claim (candidates for a new claim: cargo lawful probe <file>:<line> tells "
+              "whether one extracts):")
+    for r in unreached:
+        print(f"  {r['function']}  {where(r)}{'  async' if r['is_async'] else ''}")
+        if r["tested"]:
+            print(f"    only tests compare it with the model that {len(r['tested'])} claims run: "
+                  f"{', '.join(r['tested'])}")
+    if removed:
+        print("\nNo longer there (a claim or a model that named one is out of date): " + ", ".join(removed))
+    if outside:
+        print("\nOther Rust files that differ (formal modules, tests, or without a function that "
+              "differs): " + ", ".join(outside))
+
+
+def probe_pattern(root, out, cfg, metadata, target, selected):
+    """The package and the Charon pattern that target names: a pattern such as
+    my_crate::module::_::method with -p, or <file>:<line> of a function, as cargo lawful impact
+    prints it. Returns them with the function of the file, if target names one."""
+    libs = packages(root, metadata, None)
+    match = re.fullmatch(r"(.+\.rs):(\d+)", target)
+    if not match:
+        if not selected or len(selected) != 1:
+            raise ValueError("probe takes <file>:<line>, or a pattern with one -p PACKAGE")
+        [package] = packages(root, metadata, selected)
+        pattern = re.sub(r"^crate(?=::)", package["crate"], target)
+        return package, pattern, None
+    path, line = (Path.cwd() / match[1]).resolve(), int(match[2])
+    if not path.is_file() or not path.is_relative_to(root):
+        raise ValueError(f"{match[1]} is not a file of the workspace")
+    relative = str(path.relative_to(root))
+    functions = production_functions(out, root, [relative], cfg).get(relative, [])
+    inside = [f for f in functions if f["start"] <= line <= f["end"]]
+    if not inside:
+        raise ValueError(f"no production function of {relative} holds line {line}")
+    function = inside[0]
+    owners = [p for p in libs if path.is_relative_to(Path(p["manifest_path"]).parent / "src")]
+    if not owners:
+        raise ValueError(f"{relative} is in the src directory of no library package")
+    package = max(owners, key=lambda p: len(p["manifest_path"]))
+    parts = list(path.relative_to(Path(package["manifest_path"]).parent / "src").with_suffix("").parts)
+    if parts[-1] in ("mod", "lib"):
+        parts.pop()
+    name = function["name"]
+    last = name.rsplit("::", 1)[-1]
+    item = (["_", last] if function["kind"] == "method"
+            else [name.split("::")[0], last] if function["kind"] == "trait" else [last])
+    pattern = "::".join([package["crate"], *parts, *function["modules"], *item])
+    return package, pattern, function
+
+
+def probe(root, out, cfg, metadata, target, selected, part):
+    """Extract one function without a claim about it, and report what it takes: whether Charon,
+    Aeneas and Lean accept it, which options that needed, and which functions it calls stay
+    opaque. It writes beside the extraction of the package, not over it."""
+    package, pattern, function = probe_pattern(root, out, cfg, metadata, target, selected)
+    name = package["name"] + (f".{part}" if part else "")
+    if part and part not in cfg["package"].get(package["name"], {}).get("part", {}):
+        raise ValueError(f"[package.{package['name']}] has no part {part}")
+    status("Probing", f"{pattern} of {package['name']}")
+    if function and function["is_async"]:
+        status("Note", f"{function['name']} is async: Charon and Aeneas translate no async code, so "
+               "expect a failure, or a function left without a body", "1;33")
+    entry = dict(package=name + PROBE, cargo=package["name"], crate=package["crate"],
+                 manifest=package["manifest_path"], lib=camel(package["crate"]) + "Probe",
+                 impls=[], contracts=[], claims=[dict(module=pattern, claims=[], assumes={})])
+    try:
+        derive_and_extract(root, out, dict(cfg, probe=True), package, entry)
+    except (ValueError, subprocess.CalledProcessError) as error:
+        hints(LAST_OUTPUT)
+        if "no derived option repairs it" not in str(error):
+            status("Failed", str(error), "1;31")
+        raise ValueError(f"{pattern} does not extract") from None
+    crate = json.loads((out / f"{package['crate']}.llbc").read_bytes())["translated"]
+
+    def opaque(decl):
+        return decl["body"] == "Opaque" or (isinstance(decl["body"], dict) and "Opaque" in decl["body"])
+
+    decls = [d for d in crate["fun_decls"] if d]
+    targets = [d for d in decls if pattern_matches(pattern, d["item_meta"]["name"])]
+    if not targets:
+        last = pattern_elements(pattern)[-1]
+        near = sorted({name_pattern(d["item_meta"]["name"]) for d in decls
+                       if d["item_meta"]["name"][-1].get("Ident", [None])[0] == last})
+        raise ValueError(f"{pattern} names no function of the translation"
+                         + (f"; did you mean {', '.join(near[:4])}?" if near else ""))
+    bodies = [d for d in targets if not opaque(d)]
+    generated = out / "gen" / entry["package"]
+    derived = (load(out / "derived.json") or {}).get("charon", {}).get(entry["package"], [])
+    for option in derived:
+        status("Needed", option, "1;33")
+    left = opaque_functions(out, entry)
+    # Those of the crate first: its own code is what a claim about it most likely reads.
+    left.sort(key=lambda item: (not item.startswith(package["crate"] + "::"), item))
+    for item in left[:12]:
+        status("Opaque", item, "1;33")
+    if left:
+        status("Opaque", (f"and {len(left) - 12} more; " if len(left) > 12 else "") +
+               f"a proof that reads what one returns needs its --include, a contract or "
+               f"-abstract-externals (all are in {generated / 'FunsExternal.lean'})", "1;33")
+    sorries = len(re.findall(r"\bsorry\b", (generated / "Funs.lean").read_text()))
+    if sorries:
+        status("Note", f"Aeneas left {sorries} sorry in {generated / 'Funs.lean'}: bodies it could not "
+               "translate", "1;33")
+    if not bodies:
+        raise ValueError(f"{pattern} is translated without a body: no claim can read what it does")
+    status("Extracts", f"{pattern}: {len(bodies)} of {len(targets)} functions it names have a body, with "
+           f"{len(decls)} functions in all, {len(left)} of them opaque (see {generated})")
+    return True
+
+
+def baseline_with(root, out, baseline, pr):
+    """The tree of the baseline after the changes of a pull request: of the commit pr, or of the
+    range A..B. Production must then be that of this tree, so the only changes of production are
+    those of the pull request."""
+    first, given, last = pr.partition("..")
+    if not given:
+        first, last = f"{pr}^", pr
+    top = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root, check=True,
+                              capture_output=True, text=True).stdout.strip())
+    index = out / "lint-pr.index"
+    index.unlink(missing_ok=True)
+    env = {**os.environ, "GIT_INDEX_FILE": str(index)}
+
+    def git(*args, stdin=None):
+        result = subprocess.run(["git", *args], cwd=top, env=env, capture_output=True, input=stdin)
+        if result.returncode:
+            raise ValueError(f"git {' '.join(args)}: {result.stderr.decode(errors='replace').strip()}")
+        return result.stdout
+
+    try:
+        git("read-tree", baseline)
+        patch = git("diff", "--binary", "--no-renames", "--no-ext-diff", first, last)
+        if not patch.strip():
+            raise ValueError(f"--pr {pr}: the pull request changes nothing")
+        try:
+            git("apply", "--cached", "--3way", "--whitespace=nowarn", "-", stdin=patch)
+            return git("write-tree").decode().strip()
+        except ValueError as error:
+            raise ValueError(f"the changes of {pr} do not apply to the baseline {baseline}: merge "
+                             f"upstream and set the baseline to it instead ({error})") from None
+    finally:
+        index.unlink(missing_ok=True)
+
+
 def own(out):
     """Create the output directory, or check that it is ours. Returns its marker, which is also the
     lock of what writes there."""
@@ -2747,12 +3239,14 @@ def own(out):
     return marker
 
 
-def lint(root, out, cfg, linters, report):
+def lint(root, out, cfg, linters, report, pr=None):
     """Run the linters, all that lawful.toml configures by default. They read the source alone:
     neither an extraction nor proofs."""
     diff = cfg.get("lint", {}).get("diff")
     if "diff" in linters and not diff:
         raise ValueError(f"lint diff needs a table [lint.diff] with a baseline in {CONFIG}")
+    if pr and (linters or ["diff"]) != ["diff"] and "diff" not in linters:
+        raise ValueError("--pr is an option of lint diff")
     failures = []
     for linter in linters or [name for name in LINTERS if name != "diff" or diff]:
         if linter == "layout":
@@ -2760,7 +3254,8 @@ def lint(root, out, cfg, linters, report):
         else:
             command = ["cargo", "run", "--quiet", "--release", "--locked",
                        "--manifest-path", BUNDLE / "lint/diff/Cargo.toml",
-                       "--target-dir", out / "lint", "--", "--base", diff["baseline"]]
+                       "--target-dir", out / "lint", "--", "--base",
+                       baseline_with(root, out, diff["baseline"], pr) if pr else diff["baseline"]]
             for option, key in (("--ignore-feature", "ignored-features"),
                                 ("--exempt-crate", "exempt-crates"), ("--exempt-file", "exempt-files")):
                 command += [arg for value in diff.get(key, []) for arg in (option, value)]
@@ -2792,12 +3287,22 @@ def main():
     parser = argparse.ArgumentParser(prog="cargo lawful", description=__doc__)
     parser.add_argument("--version", action="version", version=f"cargo lawful {VERSION}")
     parser.add_argument("action", choices=["init", "track-claims", "status", "extract", "prove",
-                                           "check", "coverage", "lint"])
-    parser.add_argument("linters", nargs="*", metavar="LINTER",
+                                           "check", "coverage", "lint", "impact", "probe"])
+    parser.add_argument("linters", nargs="*", metavar="ARG",
                         help=f"with lint: the linters to run, of {', '.join(LINTERS)}; default: all "
-                        "that lawful.toml configures")
+                        "that lawful.toml configures. With impact: BASE or BASE..HEAD, the revisions "
+                        "to compare; default: the baseline of [lint.diff] and the working tree. With "
+                        "probe: <file>:<line> of a function, or a Charon pattern of one with -p")
     parser.add_argument("-p", "--package", action="append",
                         help="a workspace package (repeatable); default: the whole workspace")
+    parser.add_argument("--part", action="append", metavar="NAME",
+                        help="only the part NAME of [package.<name>.part.NAME] (repeatable)")
+    parser.add_argument("--claim", metavar="NAME",
+                        help="only the package or part that holds the claim NAME (or its full path), "
+                        "and only its verdict")
+    parser.add_argument("--module", metavar="NAME",
+                        help="with prove: build only the module <Lib>.NAME of the proofs, such as "
+                        "Holds, which is quick and checks no claim")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--artifacts", type=Path,
                         help="the directory of the proofs: those of a package are the Lean library "
@@ -2823,13 +3328,27 @@ def main():
     group = parser.add_argument_group("lint")
     group.add_argument("--report", action="store_true",
                        help="print every difference from the baseline, exempt or not, and succeed")
+    group.add_argument("--pr", metavar="REV",
+                       help="with lint diff: production must be that of the baseline after the changes "
+                       "of the commit REV, or of the range A..B, as when a pull request is applied to "
+                       "a branch that holds formal modules")
     args = parser.parse_args(sys.argv[2:] if sys.argv[1:2] == ["lawful"] else None)
     if args.action != "coverage" and (args.check or args.write or args.reverse or args.only or args.public):
         parser.error("coverage options require the coverage command")
-    if args.action != "lint" and (args.linters or args.report):
-        parser.error("linters and --report require the lint command")
-    if unknown := set(args.linters) - set(LINTERS):
+    if args.action not in ("lint", "impact", "probe") and args.linters:
+        parser.error("only lint, impact and probe take arguments")
+    if args.action != "lint" and (args.report or args.pr):
+        parser.error("--report and --pr require the lint command")
+    if args.action == "lint" and (unknown := set(args.linters) - set(LINTERS)):
         parser.error(f"no linter {', '.join(sorted(unknown))}: choose from {', '.join(LINTERS)}")
+    if args.action == "impact" and len(args.linters) > 1:
+        parser.error("impact takes one argument: BASE or BASE..HEAD")
+    if args.action == "probe" and len(args.linters) != 1:
+        parser.error("probe takes one argument: <file>:<line>, or a pattern with -p")
+    if args.module and args.action != "prove":
+        parser.error("--module requires the prove command")
+    if (args.part or args.claim) and args.action in ("init", "track-claims", "lint", "impact"):
+        parser.error(f"--part and --claim do not apply to {args.action}")
     if args.only and not args.reverse:
         parser.error("--only requires --reverse")
     if args.action == "coverage" and (args.json or (args.reverse and args.public)):
@@ -2840,15 +3359,38 @@ def main():
                               "--format-version", "1", capture=True))
     root = Path(metadata["workspace_root"])
     workspace_flags(root)
-    cfg = (config(root) if args.action == "lint" else
-           resolve(root, metadata, with_models(config(root), args.models))
+    cfg = (config(root, args.action == "impact") if args.action in ("lint", "impact") else
+           resolve(root, metadata, with_models(config(root, args.action == "probe"), args.models))
            if args.action != "init" else None)
     out = (args.output_dir or Path(metadata["target_directory"]) / "lawful").resolve()
     if root.is_relative_to(out) or BUNDLE.is_relative_to(out):
         raise ValueError("choose a dedicated output directory")
     if args.action == "lint":
         own(out)
-        lint(root, out, cfg, args.linters, args.report)
+        lint(root, out, cfg, args.linters, args.report, args.pr)
+        return
+    if args.action == "impact":
+        revisions = args.linters[0] if args.linters else cfg.get("lint", {}).get("diff", {}).get("baseline")
+        if not revisions:
+            raise ValueError(f"impact needs BASE or BASE..HEAD, or a baseline of [lint.diff] in {CONFIG}")
+        with own(out).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            # The traces are of this source if the extraction they were taken from is current.
+            current = False
+            try:
+                full = resolve(root, metadata, with_models(config(root), args.models))
+                current = pipeline("coverage", root, out, full, args.package, metadata,
+                                   proofs_dir(root, args.artifacts), args.claims_module)["extracted"]
+            except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
+                pass
+            impact(root, out, cfg, revisions, current, args.json)
+        return
+    if args.action == "probe":
+        with own(out).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            LOG = out / "lawful.log"
+            LOG.write_text("")
+            probe(root, out, cfg, metadata, args.linters[0], args.package, (args.part or [None])[0])
         return
     artifacts = proofs_dir(root, args.artifacts)
     if artifacts.is_relative_to(out) or out.is_relative_to(artifacts) or root.is_relative_to(artifacts):
@@ -2866,13 +3408,13 @@ def main():
             return
         if args.action == "coverage":
             result = pipeline("coverage", root, out, cfg, args.package, metadata, artifacts,
-                              args.claims_module)
+                              args.claims_module, args.part, args.claim)
             if not result["extracted"]:
                 raise ValueError("missing or stale extraction: rerun extract")
             coverage(root, out, cfg, metadata, result["packages"], args)
             return
         result = pipeline(args.action, root, out, cfg, args.package, metadata, artifacts,
-                          args.claims_module)
+                          args.claims_module, args.part, args.claim, args.module)
         if args.json:
             print(json.dumps(dict(result, output=str(out)), indent=2))
         elif args.action == "track-claims":
