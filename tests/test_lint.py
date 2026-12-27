@@ -191,7 +191,7 @@ class Config(Workspace):
         return lawful.config(self.root)
 
     def test_malformed_tables(self):
-        for text in ["[lint.diff]\n", "[lint.diff]\nbaseline = 1\n", "[lint.other]\n",
+        for text in ['backend = "anneal"\n', "[lint.diff]\n", "[lint.diff]\nbaseline = 1\n", "[lint.other]\n",
                      '[lint.diff]\nbaseline = "a"\nexempt = []\n',
                      '[lint.diff]\nbaseline = "a"\nexempt-files = "b"\n',
                      '[coverage]\nexceptions = "formal/exceptions.txt"\n',

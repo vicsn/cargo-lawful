@@ -284,7 +284,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.29.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.30.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",
@@ -592,31 +592,6 @@ it builds or extracts anything and names the crate and both directories. To choo
 model of the directory that covers every version of its crate the workspace locks. A changed model extracts
 again.
 
-## The Anneal backend
-
-With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the laws on the
-semantics of the crate's MIR instead of an Aeneas extraction:
-
-```toml
-version = "0.29.0"
-backend = "anneal"
-release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
-anneal = []                  # extra options of cargo anneal verify
-```
-
-Each law of each implementation is one Anneal unit: the law instantiated for the implementing type
-(`--instantiate`). `extract` captures each with Anneal and writes its specification, that the law returns `true`
-and does not diverge on every valid argument list, in the MIR profile the capture uses (v1 or
-v2), with the captured program (`Captured.lean`) and the claim to prove (`Expected.lean`)
-beside it in `<output>/gen/<package>/<Trait>-for-<Type>/<law>/`. It opens
-`<artifacts>/<Lib>/<Trait>-for-<Type>/<law>/Proof.lean` for a law without a proof. A proof may import
-only modules Anneal pins, such as `Anneal.MirWp`, and no `Init`.
-`prove` runs `cargo anneal verify` on each and keeps its receipt and artifacts in the output
-directory. The laws are the provided methods of the trait that return `bool`; Anneal checks
-no claims. Anneal checks only
-crates without dependencies on x86-64 Linux, within its supported subset of Rust, so the trait
-and its implementations must be in the same crate.
-
 ## Requirements
 
 Python 3.11+ on Unix, Git, the workspace's Rust toolchain, and elan with the Lean version in
@@ -633,15 +608,14 @@ claim, and a child library, which implements the law for `Switch` and states a c
 tests run `cargo lawful` on copies of it: the law and the claims are proved, the implementation
 and the claims are discovered, `--claims-module` moves the claims, `--artifacts` is required, a
 child that breaks the law fails, a false contract or claim fails, and without the proofs
-`lawful_auto` proves the contracts, the law and the claims. `tests/anneal` is the same law with the parent and the child as two
-modules of one crate, for the Anneal backend; its tests are skipped without `cargo-anneal`.
+`lawful_auto` proves the contracts, the law and the claims.
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
 
-The workflow in `.github/workflows/tests.yml` runs both on Linux with `sh tests/ci.sh aeneas`
-and `sh tests/ci.sh anneal`, which install the tools they need.
+The workflow in `.github/workflows/tests.yml` runs them on Linux with `sh tests/ci.sh aeneas`, which
+installs the tools they need.
 
 ## Rust verification tools
 

@@ -27,8 +27,8 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.29.0"
-KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
+VERSION = "0.30.0"
+KEYS = {"version", "release", "charon", "aeneas", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
 # features instead of the workspace's.
@@ -49,7 +49,6 @@ REPORT_KEYS = {"coverage", "lint"}
 LINTERS = ("layout", "diff")
 # What ends the name of the entry that probe extracts, beside the entry of its package or part.
 PROBE = "@probe"
-BACKENDS = ("aeneas", "anneal")
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
 AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
@@ -305,6 +304,9 @@ def config(root, missing_ok=False):
         raise ValueError(f"{CONFIG}: [proofs] is gone since 0.14.0: set artifacts = \"<dir>\" or "
                          "pass --artifacts <dir>, the directory of the proofs (each package's in "
                          "<dir>/<Lib>)")
+    if "backend" in cfg or "anneal" in cfg:
+        raise ValueError(f"{CONFIG}: backend and anneal are gone since 0.30.0: the Anneal backend is "
+                         "on the branch anneal of cargo lawful, and this one always uses Aeneas")
     unknown = set(cfg) - KEYS
     if unknown:
         raise ValueError(f"unknown keys in {CONFIG}: {sorted(unknown)}")
@@ -312,17 +314,13 @@ def config(root, missing_ok=False):
         raise ValueError(f"{CONFIG} names cargo lawful version {cfg.get('version')!r}, "
                          f"this is {VERSION}: set version = \"{VERSION}\" or use that version")
     check_reports(cfg)
-    cfg.setdefault("backend", "aeneas")
-    if cfg["backend"] not in BACKENDS:
-        raise ValueError(f"{CONFIG}: backend must be one of {list(BACKENDS)}")
-    if cfg["backend"] == "aeneas":
-        cfg.setdefault("release", DEFAULT_RELEASE)
+    cfg.setdefault("release", DEFAULT_RELEASE)
     if not isinstance(cfg.get("release"), str):
-        raise ValueError(f"{CONFIG} must name the release of the backend's tools in release")
-    for key in ("charon", "aeneas", "anneal"):
+        raise ValueError(f"{CONFIG} must name the build of Charon and Aeneas in release")
+    for key in ("charon", "aeneas"):
         cfg.setdefault(key, [])
     # Without features or models, cargo lawful derives them (resolve).
-    for key in ("charon", "aeneas", "anneal", "features"):
+    for key in ("charon", "aeneas", "features"):
         if key in cfg and not all(isinstance(a, str) for a in cfg[key]):
             raise ValueError(f"{CONFIG}: {key} must be a list of strings")
     cfg.setdefault("features", None)
@@ -417,7 +415,7 @@ def resolve(root, metadata, cfg):
         cfg["models"] = []
     for source in cfg["models"]:
         if "crates" not in source:
-            source["crates"] = available_models(root, source) if cfg["backend"] == "aeneas" else []
+            source["crates"] = available_models(root, source)
     owners = {}
     for source in cfg["models"]:
         for crate in source["crates"]:
@@ -1351,179 +1349,6 @@ def prove_entry(lean, entry, claim, module):
             show_failure(errors or output)
         hints(output)
     return not failed
-
-
-# The Anneal backend. Anneal checks one selected function of a crate without dependencies against
-# a Lean specification, on the semantics of its MIR. Each law of each implementation is one such
-# unit: the law instantiated for the implementing type. cargo lawful writes the specification,
-# that the law returns true on every input and terminates; the proof is the user's.
-
-ANNEAL_SPEC = """\
--- Written by cargo lawful: the law {law} of {trait} for {type} returns true.
-module
-prelude
-public import Trusted.MirSemantics
-
-@[expose] public section
-
-namespace Spec
-
-open Trusted.MirAst Trusted.MirSemantics
-
-/-- Rust's `true`. -/
-def rustTrue : Val := .bool true
-
-/-- A normal return of `true`. -/
-def returnsTrue (outcome : TerminalOut) : Prop :=
-  ∃ callerMem, outcome = .returned ⟨rustTrue, callerMem⟩
-
-/-- The entry function, `<{type} as {trait}>::{law}`, returns `true` and does not diverge
-on every valid query. -/
-noncomputable def law (program : Program) : Prop :=
-  ∃ body, Trusted.MirSemantics.getElem? program.bodies program.entryDefId = some body ∧
-{body}
-
-noncomputable def specs : {specs} := ⟨fun _ _ => True, law⟩
-
-end Spec
-
-end
-"""
-
-# The statement of the law over all valid inputs, in the profile of MIR the capture uses.
-ANNEAL_PROFILES = {
-    1: dict(specs="Specs", body="""\
-    ∀ args, ValidEntryArgs body args →
-      SatisfiesPost program { args := args } returnsTrue ∧
-        ¬ Diverges program { args := args }"""),
-    2: dict(specs="SpecsV2", body="""\
-    ∀ query, ValidEntryArgsV2 body query →
-      SatisfiesPostV2 program query returnsTrue ∧ ¬ DivergesV2 program query"""),
-}
-
-ANNEAL_PROOF = """\
--- Written by cargo lawful: prove Expected.claim for the law {law} of {trait} for {type}.
-module
-prelude
-public import Expected
-import Anneal.MirWp
-
-namespace Proof
-
-open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp
-
-public theorem verify : Expected.claim := by
-  sorry
-
-end Proof
-"""
-
-
-def anneal_units(entry):
-    """(implementation, law, directory name, instantiation) for every law of every implementation."""
-    crate = entry["crate"] + "::"
-    for impl in entry["impls"]:
-        if impl["laws"] is None:
-            raise ValueError(f"{impl['trait']} is defined in another crate, which Anneal cannot check")
-        trait = impl["trait"].removeprefix(crate)
-        for_type = impl["implementation"]
-        local = "crate::" + for_type.removeprefix(crate) if for_type.startswith(crate) else for_type
-        slug = f"{trait.split('::')[-1]}-for-{for_type.split('::')[-1]}"
-        for law in impl["laws"]:
-            instantiation = {"path": f"{trait}::{law}", "args": [local]}
-            yield impl, law, Path(slug) / law, instantiation
-
-
-def anneal_verify(cfg, entry, instantiation, stage, spec, proof, progress=None, span=(0.0, 1.0)):
-    """cargo anneal verify on one unit staged in stage, keeping its receipt and artifacts there."""
-    if stage.exists():
-        shutil.rmtree(stage)
-    (stage / "proof").mkdir(parents=True)
-    (stage / "proof/Spec.lean").write_text(spec)
-    (stage / "proof/Proof.lean").write_text(proof)
-    features = package_cfg(cfg, entry["package"])["features"]
-    args = ["cargo", "anneal", "verify", "--manifest-path", entry["manifest"],
-            "--proof-dir", stage / "proof", "--instantiate", json.dumps(instantiation),
-            "--receipt-out", stage / "receipt.json", "--artifacts", stage / "artifacts",
-            *(["--features", ",".join(features)] if features else []), *cfg["anneal"]]
-    return stream(Path(entry["manifest"]).parent, [str(a) for a in args], dict(os.environ),
-                  progress, span)
-
-
-def anneal_check_version(cfg):
-    version = run(Path.cwd(), "cargo", "anneal", "--version", capture=True)
-    if cfg["release"] not in version:
-        raise ValueError(f"lawful.toml names cargo-anneal {cfg['release']}, found {version.strip()}")
-
-
-def anneal_extract(out, cfg, entry, proofs):
-    """Capture each law with Anneal, write its specification in the MIR profile of the capture,
-    and open proofs for the laws that have none. The captured program and the claim to prove go
-    beside the specification, for writing the proof."""
-    anneal_check_version(cfg)
-    target = out / "gen" / entry["package"]
-    if target.exists():
-        shutil.rmtree(target)
-    units = list(anneal_units(entry))
-    progress = Progress("Capturing")
-    for done, (impl, law, unit, instantiation) in enumerate(units):
-        words = dict(law=law, trait=impl["trait"], type=impl["implementation"])
-        stage = out / "anneal" / entry["package"] / unit
-        spec = ANNEAL_SPEC.format(**words, **ANNEAL_PROFILES[1])
-        _, output = anneal_verify(cfg, entry, instantiation, stage, spec,
-                                  ANNEAL_PROOF.format(**words), progress,
-                                  (done / len(units), (done + 1) / len(units)))
-        generated = stage / "artifacts/generated/Expected.lean"
-        captured = stage / "artifacts/capture/Captured.lean"
-        if not generated.exists() or not captured.exists():
-            progress.clear()
-            show_failure(output)
-            raise ValueError(f"Anneal did not capture {law} of {impl['trait']} for {impl['implementation']}")
-        profile = 2 if "UnitTheoremV2" in generated.read_text() else 1
-        (target / unit).mkdir(parents=True)
-        (target / unit / "Spec.lean").write_text(ANNEAL_SPEC.format(**words, **ANNEAL_PROFILES[profile]))
-        shutil.copyfile(generated, target / unit / "Expected.lean")
-        shutil.copyfile(captured, target / unit / "Captured.lean")
-        proof = proofs / unit / "Proof.lean"
-        if not proof.exists():
-            proof.parent.mkdir(parents=True, exist_ok=True)
-            proof.write_text(ANNEAL_PROOF.format(**words))
-            progress.clear()
-            status("Scaffolded", f"open goal in {proof}")
-    progress.clear()
-    status("Captured", entry["package"])
-    return fingerprint(target, files(target))
-
-
-def anneal_prove(out, cfg, entries, proofs_of):
-    anneal_check_version(cfg)
-    units = [(e, u) for e in entries for u in anneal_units(e)]
-    progress = Progress("Proving")
-    outcomes = {}
-    for done, (entry, (impl, law, unit, instantiation)) in enumerate(units):
-        proof = proofs_of(entry) / unit / "Proof.lean"
-        spec = (out / "gen" / entry["package"] / unit / "Spec.lean").read_text()
-        code, output = anneal_verify(
-            cfg, entry, instantiation, out / "anneal" / entry["package"] / unit, spec,
-            proof.read_text() if proof.exists() else "", progress,
-            (done / len(units), (done + 1) / len(units)))
-        key = (impl["trait"], impl["implementation"])
-        outcomes.setdefault(key, []).append((law, code, output))
-    progress.clear()
-    failed = False
-    for (trait, for_type), results in outcomes.items():
-        line = f"{trait.split('::')[-1]} for {for_type}"
-        bad = [(law, output) for law, code, output in results if code]
-        if not bad:
-            status("Proved", line)
-            continue
-        failed = True
-        status("Failed", f"{line} ({', '.join(law for law, _ in bad)})", "1;31")
-        if not VERBOSE:
-            for _, output in bad:
-                show_failure(output)
-    if failed:
-        raise ValueError("Anneal rejected a proof")
 
 
 # cargo lawful init writes lawful.toml for a workspace and the Charon options its extraction
@@ -2573,8 +2398,7 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
         document(root, out, cfg, chosen)
         for package in chosen:
             impls = discover(out, package)
-            # Anneal checks only the laws of implementations.
-            claims = claim_modules(out, package, claims_module) if cfg["backend"] == "aeneas" else []
+            claims = claim_modules(out, package, claims_module)
             if not impls and not claims:
                 continue
             entry = dict(
@@ -2653,10 +2477,6 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
             try:
                 receipt["generated"].pop(entry["package"], None)
                 save(receipt_path, receipt)
-                if cfg["backend"] == "anneal":
-                    receipt["generated"][entry["package"]] = anneal_extract(out, cfg, entry, proofs_of(entry))
-                    save(receipt_path, receipt)
-                    continue
                 receipt["generated"][entry["package"]] = derive_and_extract(
                     root, out, cfg, by_name[entry["cargo"]], entry)
                 save(receipt_path, receipt)
@@ -2684,10 +2504,7 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
                 for e in entries):
             raise ValueError("missing or stale extraction: rerun extract")
         before = proved()
-        if cfg["backend"] == "anneal":
-            anneal_prove(out, cfg, entries, proofs_of)
-        else:
-            prove(root, out, cfg, entries, claim, module)
+        prove(root, out, cfg, entries, claim, module)
         if module:
             return result
         report = load(report_path) or {}

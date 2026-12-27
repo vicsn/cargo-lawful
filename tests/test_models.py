@@ -101,8 +101,8 @@ class Directory(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def resolve(self, *sources, backend="aeneas"):
-        cfg = dict(features=[], backend=backend, models=list(sources) if sources else None)
+    def resolve(self, *sources):
+        cfg = dict(features=[], models=list(sources) if sources else None)
         return lawful.resolve(self.root, dict(packages=[]), cfg)
 
     def test_flat(self):
@@ -165,10 +165,6 @@ class Directory(unittest.TestCase):
         model(self.dir / "a", "bytes", ">=1")
         with self.assertRaises(ValueError):
             self.resolve(dict(path="../a"), dict(path=str(self.dir / "a")))
-
-    def test_anneal_uses_none(self):
-        model(self.dir / "a", "bytes", ">=1")
-        self.assertEqual(lawful.model_crates(self.resolve(dict(path="../a"), backend="anneal")), [])
 
     def test_flag_replaces_directories(self):
         model(self.dir / "a", "bytes", ">=1")
