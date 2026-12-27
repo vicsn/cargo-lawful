@@ -44,18 +44,15 @@ Only the colored inputs are trusted:
 * **By the client:** its implementations (what they override is part of the laws' statement) and
   their assumptions.
 
-An *assumption* is an entry of `-abstract-externals` in `lawful.toml`: an opaque function
-assumed to return on every input, with no panic, overflow or divergence. Aeneas already models
-every function as a function of its arguments. See [Assumptions](#assumptions) for how `init`
-derives them and how to audit one.
+An *assumption* is what an option of `lawful.toml` takes for granted without a proof. [Options](#options)
+marks every option that makes one, mostly `-abstract-externals`. Aeneas already models every function as a
+function of its arguments.
 
 Everything else needs no review. An item that is neither extracted nor modeled becomes an
-`opaque` constant, of which Lean knows only the type: proofs can assume nothing about it, so a
-law that needs it fails rather than holds by accident. An *include* (`--include`) makes Charon
-extract the item's body instead, which adds code to prove, not an assumption; it only relies more
-on Charon and Aeneas, which are trusted already. The derived options, the extraction, the
-[contracts](#contracts) and the proofs are checked by Lean ([What Lean checks](#what-lean-checks)),
-so a wrong one fails. An AI can therefore write the proofs and choose the includes.
+`opaque` constant, of which Lean knows only the type: a law that needs more of it fails rather than
+holds by accident. The extraction, the [contracts](#contracts) and the proofs are checked by Lean
+([What Lean checks](#what-lean-checks)), so a wrong one fails. An AI can therefore write the proofs and
+choose the options that assume nothing.
 
 ## What Lean checks
 
@@ -221,16 +218,16 @@ does not require another.
 What cargo lawful can derive and what needs no review lives in its output directory
 (`target/lawful/`): `derived.json` and the extraction. The proofs, which need no review either
 but are costly to write again, live in the directory of the proofs. `lawful.toml` at the
-workspace root holds the rest: the assumptions, which need an audit, and the includes, which
-depend on the proofs.
+workspace root holds the rest: the [options](#options) that depend on the proofs, and those that need an
+audit.
 
 ```toml
 version = "0.27.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
-charon = [                      # includes: bodies the proofs read (full crate names)
+charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",
 ]
-aeneas = [                      # assumptions, audited; derived by init
+aeneas = [                      # options of Aeneas; init derives these assumptions
   "-abstract-externals", "my_codec::hash",
 ]
 
@@ -271,6 +268,43 @@ A table `[package.<name>]` keeps the includes and the assumptions of one package
 those of the others: each extraction uses only its own (`init` writes the assumptions it derives
 to the workspace's `aeneas`).
 
+### Options
+
+Start without options: `extract` [derives](#what-cargo-lawful-derives) many of them. Add one when a proof or
+the extraction needs it, to the table of the package that needs it, and prefer those that assume nothing.
+Each ⚠️ is an assumption: say in a comment why it holds.
+
+| Option | Use it when | Assumes |
+| --- | --- | --- |
+| `--include=<item>` | a proof is stuck on an opaque item, whose definition it needs | nothing |
+| `--opaque=<item>` | no proof reads the item, or it does not extract | nothing for a function; ⚠️ for a type, that dropping it returns and has no effect, also where cargo lawful derives the option |
+| `--hide-traits=<trait>` | a trait does not extract, and nothing calls its methods | nothing |
+| `--dissolve-traits=<trait>` | traits refer to each other, and are only used on known types | nothing |
+| `--remove-unused-clauses-of=<item>` | a bound that the item does not use gets in the way | nothing |
+| `--duplicate-defaulted-methods` | an implementation needs its own copy of the provided methods | nothing |
+| `--monomorphize-mut=except-types` | generic items are used with types that hold a `&mut` | nothing |
+| `--inline-mut-closures` | a closure that captures a `&mut`, or another value that holds one, is passed to a generic function | nothing |
+| `--keep-called-closures` | with the former, the function that defines a closure also calls it | nothing |
+| `--inline-mut=<function>` | with `--inline-mut-closures`, a body is needed to inline it, and should stay opaque elsewhere | nothing |
+| `--inline=<function>` | a function does not extract by itself, but does in its callers | nothing for a function; ⚠️ for a provided method of a trait, that the implementations which override it do the same |
+| `-abstract-externals <function>` (Aeneas) | a law needs an opaque function to return, and its body is too deep to include | ⚠️ it returns on every input, and its result depends only on its arguments |
+
+* **Patterns.** An item is a path. `_` matches any element of it, and `{impl <trait> for <type>}` an implementation;
+  `-abstract-externals` only takes `_` for these, and implies `--opaque`. A pattern covers what the item
+  contains, and the most precise one wins: `--opaque=a::b` with `--include=a::b::f` extracts only `f` of `a::b`.
+* **⚠️ Specialization.** The compiler replaces some generic code of the standard library by a specialized version,
+  as in `Iterator::zip`. The three options that bring in a body, `--include`, `--inline` and `--inline-mut`, take
+  the generic one, and assume that both do the same.
+* **⚠️ Without an option,** a static `LazyLock` is translated as its value: its initializer must be deterministic
+  and have no other effect.
+* **Rejected.** cargo lawful derives `--exclude` and `--start-from`, and [verifies](#drops) what `-assume-pure-drop` and
+  `-ignore-drop-code` would assume, so `lawful.toml` can not set them.
+* **Others.** Every other option of Charon and Aeneas is passed on as it is. Take it for an assumption until you
+  have audited it.
+
+[Models](#models-of-dependencies), `lean-models` and the features of dependencies [above](#configuration) are trusted
+too. [Assumptions](#assumptions) tells how to choose between an include and an assumption, and how to audit one.
+
 ### What cargo lawful derives
 
 * `release`: the build this version of cargo lawful pins (`build-rust-models.local`).
@@ -302,7 +336,14 @@ to the workspace's `aeneas`).
 `--exclude` comes first, before a trait that fails is hidden. cargo lawful follows the calls from where
 the extraction starts, and leaves out the methods of the trait that none of them reaches, or of a trait
 of the standard library only those that Aeneas names. Charon reports an error if a method that is left
-out is called after all. `lawful.toml` can set neither `--exclude` nor `--start-from`.
+out is called after all.
+
+It blames the item where a failure arises, not the items that fail because they use it, never
+leaves opaque a function of the crate under proof or an item where extraction starts, and stops
+with the failures it cannot repair. [Options](#options) tells what each option does. The derived
+options are kept in `<output>/derived.json` for the next extraction; changing the Charon
+options, release, features or models of `lawful.toml`, `Cargo.lock` or the version of cargo
+lawful derives them again.
 
 ### Drops
 
@@ -314,24 +355,15 @@ writes the memory of the dropped value. `extract` reports the drops that it veri
 the calls of the others, or rejects them. A drop is not verified if it writes through a borrow, may
 panic, computes numbers that may overflow, or has a loop which does not take an element from the same
 slice iterator each time. Nor is it if it calls a method of a trait on a value of a generic parameter, as
-that of `Zeroizing<Z>` does. If it
-drops values of a generic parameter, the drop of every type that stands for the parameter must have no
-effect either, also where only the calls of generic functions tell this type.
+that of `Zeroizing<Z>` does. If it drops values of a generic parameter, the drop of every type that stands
+for the parameter must have no effect either, also where only the calls of generic functions tell this
+type.
 
 The model of `zeroize` in [aeneas-models](https://github.com/vicsn/aeneas-models) lets this work for
 the destructors that wipe secrets with this crate, whose own code uses volatile writes and assembly.
 
 The verification assumes that the `unsafe` code it interprets has no undefined behavior, and trusts its
-description of a few functions of the standard library (`PRIMITIVES` in `drops.py`). `lawful.toml` can set
-neither `-assume-pure-drop` nor `-ignore-drop-code`.
-
-It blames the item where a failure arises, not the items that fail because they use it, never
-leaves opaque a function of the crate under proof or an item where extraction starts, and stops
-with the failures it cannot repair. Each option is sound ([What is trusted](#what-is-trusted)):
-a hidden trait only drops clauses. The derived
-options are kept in `<output>/derived.json` for the next extraction; changing the Charon
-options, release, features or models of `lawful.toml`, `Cargo.lock` or the version of cargo
-lawful derives them again.
+description of a few functions of the standard library (`PRIMITIVES` in `drops.py`).
 
 ### Assumptions
 
