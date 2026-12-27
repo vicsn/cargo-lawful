@@ -27,7 +27,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.30.0"
+VERSION = "0.31.0"
 KEYS = {"version", "release", "charon", "aeneas", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -891,6 +891,30 @@ def law_includes(entry):
                    if "::" in trait and not trait.startswith(local)})
 
 
+# The builds of Charon whose standard library is known to hold unoptimized MIR.
+SYSROOTS = set()
+
+
+def check_sysroot(charon):
+    """Fail unless Charon reads the standard library that Miri builds, which keeps the MIR of every
+    function as written. Without Miri, Charon falls back on rustc's library and only warns: its
+    bodies are optimized, with calls such as Ordering::is_lt inlined, so the extraction is another
+    one, which the models of the standard library and the proofs do not fit."""
+    if str(charon) in SYSROOTS:
+        return
+    result = subprocess.run([str(charon), "print-sysroot"], capture_output=True, text=True)
+    record([str(charon), "print-sysroot"], result.stderr + result.stdout)
+    if result.returncode or "falling back to rustc's default sysroot" in result.stderr:
+        advice = re.search(r"run `(rustup component add [^`]*)`", result.stderr)
+        raise ValueError(
+            "Charon found no standard library built by Miri, and rustc's own would change the "
+            "extraction: " + (f"run {advice[1]}" if advice else
+                              "install the components miri and rust-src of the toolchain that "
+                              f"{Path(charon).parent / 'rust-toolchain'} names")
+            + f" ({result.stderr.strip().splitlines()[0][:300] if result.stderr.strip() else 'no output'})")
+    SYSROOTS.add(str(charon))
+
+
 def tools_paths(cfg):
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     release = cache / "hax/tools/aeneas" / cfg["release"]
@@ -899,6 +923,7 @@ def tools_paths(cfg):
     for tool in (charon, aeneas):
         if not Path(tool).is_file():
             raise ValueError(f"missing {tool}: install release {cfg['release']} or set CHARON and AENEAS")
+    check_sysroot(charon)
     return charon, aeneas
 
 
@@ -2645,9 +2670,10 @@ def hints(output):
             status("Hint", advice, "1;36")
 
 
-# The options of Charon that bring in a body: one whose pattern names no item of the translation
-# does nothing. An --opaque that names nothing leaves nothing out, which is what it asks for.
-MATCHED = ("--include", "--inline", "--inline-mut")
+# The option of Charon whose pattern must name an item of the translation to do anything. An
+# --opaque that names nothing leaves nothing out, which is what it asks for, and the functions that
+# --inline names are gone from the translation once they are inlined.
+MATCHED = ("--include",)
 WARNED = set()
 
 
@@ -2697,7 +2723,7 @@ def item_names(crate):
 
 
 def unmatched_patterns(options, crate):
-    """The options among --include, --inline and --inline-mut whose pattern covers no item
+    """The options --include whose pattern covers no item
     of the translation, each with the items of the same last name: an option that names nothing
     changes nothing, and Charon does not say so."""
     names = item_names(crate)

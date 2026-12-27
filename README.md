@@ -284,7 +284,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.30.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.31.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",
@@ -348,7 +348,7 @@ Each ⚠️ is an assumption: say in a comment why it holds.
 | `--inline=<function>` | a function does not extract by itself, but does in its callers | nothing for a function; ⚠️ for a provided method of a trait, that the implementations which override it do the same |
 | `-abstract-externals <function>` (Aeneas) | a law needs an opaque function to return, and its body is too deep to include | ⚠️ it returns on every input, and its result depends only on its arguments |
 
-* **Unmatched.** `extract` reports an `--include`, `--inline` or `--inline-mut` whose pattern names no
+* **Unmatched.** `extract` reports an `--include` whose pattern names no
   item of the translation, with the items of the same last name: Charon accepts such an option and
   does nothing. The usual cause is a method named by its trait, where the body is in an
   implementation (`rate::_::supports`, not `rate::Rate::supports`).
@@ -598,7 +598,10 @@ Python 3.11+ on Unix, Git, the workspace's Rust toolchain, and elan with the Lea
 `lean/lean-toolchain`. Discovery uses private rustdoc JSON with `RUSTC_BOOTSTRAP` scoped to the
 documented crate. Lake fetches the pinned Aeneas library and Mathlib once into
 `~/.cache/cargo-lawful/lake/`, shared by every workspace. Charon and Aeneas come from
-`~/.cache/hax/tools/aeneas/<release>/`, or set `CHARON` and `AENEAS` to their paths.
+`~/.cache/hax/tools/aeneas/<release>/`, or set `CHARON` and `AENEAS` to their paths. The toolchain that
+`<release>/rust-toolchain` names needs its components, `miri` among them: Charon reads the standard
+library that Miri builds, whose MIR is not optimized. Without it Charon would read rustc's, in which
+calls such as `Ordering::is_lt` are inlined, so cargo lawful stops and names the command to run.
 
 ## Tests
 

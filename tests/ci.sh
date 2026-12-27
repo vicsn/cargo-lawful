@@ -20,7 +20,7 @@ aeneas)
     gh release download "$release" -R vicsn/aeneas -p aeneas-linux-x86_64.tar.gz -O - | tar xz -C "$dir"
   fi
   toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$dir/rust-toolchain")
-  rustup toolchain install "$toolchain" --profile minimal -c rustc-dev,llvm-tools,rust-src
+  rustup toolchain install "$toolchain" --profile minimal -c rustc-dev,llvm-tools,rust-src,miri
   if ! command -v elan >/dev/null; then
     curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh |
       sh -s -- -y --default-toolchain none

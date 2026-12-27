@@ -203,7 +203,8 @@ class Patterns(unittest.TestCase):
                 self.assertEqual(lawful.pattern_matches(pattern, name("dep", "rate", "_", "supports")), expected)
 
     def test_an_option_that_names_nothing(self):
-        options = ["--include=dep::Rate::supports", "--include=dep::Rate::limit", "--inline=demo::check",
+        # An --inline that names nothing is no error: the functions it inlined are gone.
+        options = ["--include=dep::Rate::supports", "--include=dep::Rate::limit", "--inline=demo::absent",
                    "--opaque=demo::absent", "--include=demo::gone", "--inline-mut-closures"]
         self.assertEqual(lawful.unmatched_patterns(options, self.CRATE),
                          [("--include=dep::Rate::supports", ["dep::rate::_::supports"]),
@@ -219,6 +220,25 @@ class Patterns(unittest.TestCase):
         self.assertIn("--mir=elaborated", stderr.getvalue())
         self.assertIn("Discriminant instance", stderr.getvalue())
         self.assertEqual(stderr.getvalue().count("Hint"), 2)
+
+
+class Sysroot(unittest.TestCase):
+    def charon(self, lines):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "charon"
+        path.write_text("".join(line + chr(10) for line in ["#!/bin/sh", *lines]))
+        path.chmod(0o755)
+        return path
+
+    def test_the_library_of_miri_is_required(self):
+        lawful.check_sysroot(self.charon(["echo /cache/miri-sysroot"]))
+        missing = self.charon([
+            'echo "warning: cargo miri setup failed; falling back to rustc\'s default sysroot" >&2',
+            "echo 'help: run `rustup component add --toolchain nightly-x miri` to install it' >&2",
+            "echo /toolchain"])
+        with self.assertRaisesRegex(ValueError, "run rustup component add --toolchain nightly-x miri"):
+            lawful.check_sysroot(missing)
 
 
 if __name__ == "__main__":
