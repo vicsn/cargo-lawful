@@ -185,6 +185,10 @@ So the loop for a change is:
    claim that also holds there says nothing about the change.
 4. `check --claim NAME` until it is proved, then `coverage --check` and `lint`.
 
+[From a pull request to a claim](docs/from-pr-to-claim.md) is this loop as a one-page guide: the kinds of
+claim and when each fits, what to do with a function that does not extract, and how to tell that a
+claim says something.
+
 ## Claim coverage
 
 After `check` or `track-claims` and `extract`, run `cargo lawful coverage`. It traces each
