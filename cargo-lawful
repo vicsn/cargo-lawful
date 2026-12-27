@@ -27,18 +27,18 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.27.0"
+VERSION = "0.28.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
 # features instead of the workspace's.
 PACKAGE_KEYS = {"charon", "aeneas", "features"}
+# Whether the extraction of the package leaves out the events of the crate tracing.
+SILENCE = "silence-tracing"
 # What a table [package.<name>.part.<part>] sets: the modules of claims, by the end of their path, that
 # are extracted apart from the package's others, and the options for them, used instead of the package's.
 PART_KEYS = {"claims", "charon", "aeneas"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
-# The package that selects features of dependencies, in the workspace that Charon runs in.
-FEATURES_PACKAGE = "lawful-features"
 # The options of Charon that cargo lawful derives and lawful.toml can not set, with their variants.
 DERIVED = ("--exclude", "--start-from")
 # The options of Aeneas that lawful.toml can not set: cargo lawful verifies the drops.
@@ -326,8 +326,8 @@ def config(root):
         raise ValueError(f"{CONFIG}: artifacts must be the path of the directory of the proofs")
     tables = cfg.setdefault("package", {})
     for name, table in tables.items():
-        if not isinstance(table, dict) or set(table) - PACKAGE_KEYS - {"part"}:
-            raise ValueError(f"{CONFIG}: [package.{name}] may set only {sorted(PACKAGE_KEYS)}, and "
+        if not isinstance(table, dict) or set(table) - PACKAGE_KEYS - {"part", SILENCE}:
+            raise ValueError(f"{CONFIG}: [package.{name}] may set only {sorted({*PACKAGE_KEYS, SILENCE})}, and "
                              "[package.<name>.part.<part>]")
         for part, options in table.get("part", {}).items():
             if (not isinstance(options, dict) or set(options) - PART_KEYS or not options.get("claims")
@@ -337,6 +337,8 @@ def config(root):
                                  f"set only {sorted(PART_KEYS)}, all lists of strings")
         if not all(isinstance(a, str) for key in PACKAGE_KEYS for a in table.get(key, [])):
             raise ValueError(f"{CONFIG}: the keys of [package.{name}] are lists of strings")
+        if not isinstance(table.get(SILENCE, False), bool):
+            raise ValueError(f"{CONFIG}: {SILENCE} of [package.{name}] must be true or false")
     for options in [cfg, *tables.values(), *(p for t in tables.values() for p in t.get("part", {}).values())]:
         if given := [a for a in options.get("charon", []) if a.startswith(DERIVED)]:
             raise ValueError(f"{CONFIG}: remove {given[0]}: cargo lawful derives --exclude and "
@@ -345,8 +347,9 @@ def config(root):
         if given := [a for a in options.get("aeneas", []) if re.sub("^--", "-", a).startswith(DROPS)]:
             raise ValueError(f"{CONFIG}: remove {given[0]}: cargo lawful verifies which drops have no "
                              "effect, and accepts no assumption about them")
-    if given := [f for f in cfg["features"] or [] if "/" in f]:
-        raise ValueError(f"{CONFIG}: {given[0]} is a feature of a dependency: set it in [package.<name>]")
+    if given := [f for t in [cfg, *tables.values()] for f in t.get("features") or [] if "/" in f]:
+        raise ValueError(f"{CONFIG}: {given[0]} is a feature of a dependency, which is not supported. To leave "
+                         f"out log events, set {SILENCE} = true in [package.<name>]")
     # [models] is one model directory, [[models]] a list of them; an empty table names none.
     models = cfg.setdefault("models", None)
     if models is None:
@@ -425,15 +428,15 @@ def resolve(root, metadata, cfg):
 
 def package_cfg(cfg, name):
     """The configuration of one package, or of its part <name>.<part>: the options of Charon and
-    Aeneas of the workspace and of its table [package.<name>] or [package.<name>.part.<part>], and
-    the features of the package's table or else of the workspace."""
+    Aeneas of the workspace and of its table [package.<name>] or [package.<name>.part.<part>],
+    the features of the package's table or else of the workspace, and whether to silence tracing."""
     name, _, part = name.partition(".")
     table = cfg["package"].get(name, {})
     if part:
         table = dict(table, charon=[], aeneas=[]) | table["part"][part]
     return dict(cfg, charon=cfg["charon"] + table.get("charon", []),
                 aeneas=cfg["aeneas"] + table.get("aeneas", []),
-                features=table.get("features", cfg["features"]))
+                features=table.get("features", cfg["features"]), silence=table.get(SILENCE, False))
 
 
 def workspace_flags(root):
@@ -502,56 +505,52 @@ def features(cfg, package):
     return ["--features", ",".join(enabled)] if enabled else []
 
 
-def dependency_features(cfg):
-    """The features <dependency>/<feature> of a package's table, by dependency."""
-    found = {}
-    for name in cfg["features"]:
-        if "/" in name:
-            dependency, feature = name.split("/", 1)
-            found.setdefault(dependency, []).append(feature)
-    return dict(sorted(found.items()))
+def silence(macros):
+    """The macros of tracing, where event!, which the macros of every level call, expands to nothing: a
+    first rule matches all its uses."""
+    head = "macro_rules! event {\n"
+    if macros.count(head) != 1:
+        raise ValueError(f"the locked version of tracing defines event! in a way that {SILENCE} does not know")
+    return macros.replace(head, head + "    ($($event:tt)*) => {{}};\n")
 
 
 def extraction_root(root, out, cfg):
-    """The workspace to run Charon in: root, or, when cfg (the package's, package_cfg) enables features
-    of dependencies, a view of root with one more member, which depends on them with these features. Cargo
-    unifies the features of the packages it builds together, also those of indirect dependencies, which
-    --features can not name. The view links to the files of root, and its Cargo.lock differs only by
-    the new member, so --locked still checks the versions."""
-    enabled = dependency_features(cfg)
-    if not enabled:
+    """The workspace to run Charon in: root, or, when cfg (the package's, package_cfg) silences tracing, a
+    view of root whose [patch] replaces tracing by a copy of its locked version without events. The view
+    links to the files of root, and its Cargo.lock differs only by the source of tracing, so --locked
+    still checks the versions."""
+    if not cfg.get("silence"):
         return root
-    locked = tomllib.loads((root / "Cargo.lock").read_text())["package"]
-    versions = {}
-    for name in enabled:
-        found = [p["version"] for p in locked
-                 if p["name"] == name and p.get("source", "").startswith("registry+")]
-        if len(found) != 1:
-            raise ValueError(f"{CONFIG}: the features of {name} need exactly one version of it from a "
-                             f"registry in Cargo.lock, which has {len(found)}")
-        versions[name] = found[0]
-    manifest = (root / "Cargo.toml").read_text()
-    # The table [workspace] has the only key named members of a manifest of Cargo.
-    manifest, count = re.subn(r"^(\s*members\s*=\s*\[)", rf'\1"{FEATURES_PACKAGE}", ', manifest,
-                              count=1, flags=re.M)
-    if not count:
-        raise ValueError(f"the features of dependencies in {CONFIG} need a Cargo.toml with the members "
-                         "of the workspace")
-    entry = (f'[[package]]\nname = "{FEATURES_PACKAGE}"\nversion = "0.0.0"\ndependencies = [\n'
-             + "".join(f' "{name}",\n' for name in enabled) + "]\n\n")
-    head, *entries = re.split(r"^(?=\[\[package\]\]$)", (root / "Cargo.lock").read_text(), flags=re.M)
-    # Cargo sorts the packages by name.
-    place = sum(p["name"] < FEATURES_PACKAGE for p in locked)
-    if place == len(entries):
-        entries[-1] = entries[-1].rstrip("\n") + "\n\n"
-        entry = entry[:-1]
-    lock = head + "".join([*entries[:place], entry, *entries[place:]])
+    metadata = json.loads(run(root, "cargo", "metadata", "--locked", "--format-version", "1", capture=True))
+    found = [p for p in metadata["packages"]
+             if p["name"] == "tracing" and (p["source"] or "").startswith("registry+")]
+    if len(found) != 1:
+        raise ValueError(f"{SILENCE} needs exactly one version of tracing from a registry in Cargo.lock, "
+                         f"which has {len(found)}")
+    source, copy = Path(found[0]["manifest_path"]).parent, out / "tracing"
+    if copy.exists():
+        shutil.rmtree(copy)
+    # The copy keeps the times of the files, on which Cargo decides what to compile again.
+    shutil.copytree(source, copy)
+    macros = source / "src/macros.rs"
+    text = silence(macros.read_text())
+    (copy / "src/macros.rs").unlink()
+    (copy / "src/macros.rs").write_text(text)
+    os.utime(copy / "src/macros.rs", ns=(macros.stat().st_atime_ns, macros.stat().st_mtime_ns))
+
+    lock, count = re.subn(r'(^name = "tracing"\nversion = ".*"\n)source = .*\n(?:checksum = .*\n)?', r"\1",
+                          (root / "Cargo.lock").read_text(), flags=re.M)
+    if count != 1:
+        raise ValueError("Cargo.lock has an unexpected entry for tracing")
+    manifest, patch = (root / "Cargo.toml").read_text(), f"tracing = {{ path = {json.dumps(str(copy))} }}\n"
+    header = "[patch.crates-io]\n"
+    manifest = manifest.replace(header, header + patch, 1) if "\n" + header in manifest else \
+        f"{manifest}\n{header}{patch}"
 
     view = out / "workspace"
     if view.exists():
         shutil.rmtree(view)
-    member = view / FEATURES_PACKAGE
-    member.mkdir(parents=True)
+    view.mkdir(parents=True)
     # Cargo also reads the .cargo/config.toml of the directories above, so root's when out is in root.
     skipped = {*IGNORED, "Cargo.toml", "Cargo.lock", *([".cargo"] if out.is_relative_to(root) else [])}
     for path in root.iterdir():
@@ -559,13 +558,6 @@ def extraction_root(root, out, cfg):
             (view / path.name).symlink_to(path, target_is_directory=path.is_dir())
     (view / "Cargo.toml").write_text(manifest)
     (view / "Cargo.lock").write_text(lock)
-    # Without a library, --lib builds nothing of this package.
-    (member / "Cargo.toml").write_text(
-        f'[package]\nname = "{FEATURES_PACKAGE}"\nversion = "0.0.0"\nedition = "2021"\npublish = false\n\n'
-        f'[[bin]]\nname = "{FEATURES_PACKAGE}"\npath = "main.rs"\n\n[dependencies]\n'
-        + "".join(f'{name} = {{ version = "={versions[name]}", default-features = false, '
-                  f'features = {json.dumps(names)} }}\n' for name, names in enabled.items()))
-    (member / "main.rs").write_text("fn main() {}\n")
     return view
 
 
@@ -919,18 +911,14 @@ def implied_opaque(cfg):
 def charon_options(cfg, package, entry, models, derived):
     """The options of Charon on a package, after --dest-file: start from its lawful
     implementations, contracts, modules of claims and what the claims assume, with the options of
-    lawful.toml (cfg is the package's, package_cfg) and the derived ones. A feature of a dependency
-    may select code with a constant: Charon then leaves out the code that the constant disables."""
+    lawful.toml (cfg is the package's, package_cfg) and the derived ones."""
     starts = sorted({f"--start-from={{impl {i['trait']} for _}}" for i in entry["impls"]})
     starts += [f"--start-from={c}" for c in entry.get("contracts", [])]
     starts += [f"--start-from={m['module']}" for m in entry.get("claims", [])]
     # No claim calls what it assumes, but the statement of its theorem names it.
     starts += [f"--start-from={trait}::{law}" for trait, law in assumed_laws(entry)]
-    selected = bool(dependency_features(cfg))
     return [*starts, *law_includes(entry), *implied_opaque(cfg), *models, *cfg["charon"],
-            *(["--fold-constant-branches"] if selected else []), *derived,
-            "--", "--locked", "--lib", "-p", package["name"],
-            *(["-p", FEATURES_PACKAGE] if selected else []), *features(cfg, package)]
+            *derived, "--", "--locked", "--lib", "-p", package["name"], *features(cfg, package)]
 
 
 def verified_drops(root, out, cfg, package, llbc, models):
@@ -956,7 +944,7 @@ def verified_drops(root, out, cfg, package, llbc, models):
             # Charon may fail on some bodies: the drops that run them stay unverified.
             run(extraction_root(root, out, cfg), tools_paths(cfg)[0], "cargo", "--preset=aeneas", "--dest-file", path,
                 "--extract-opaque-bodies", *starts, *models, "--", "--locked", "--lib", "-p", package["name"],
-                *(["-p", FEATURES_PACKAGE] if dependency_features(cfg) else []), *features(cfg, package),
+                *features(cfg, package),
                 CARGO_TARGET_DIR=out / "cache/charon", RUSTFLAGS=capped_rustflags(), check=False, progress=progress)
             return json.loads(path.read_bytes())["translated"] if path.exists() else None
 

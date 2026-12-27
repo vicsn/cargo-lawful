@@ -1,5 +1,6 @@
 """What cargo lawful derives, on translations of Charon and rustdoc JSON written by hand."""
 
+import contextlib
 import importlib.machinery
 import importlib.util
 import json
@@ -7,6 +8,7 @@ from pathlib import Path
 import tempfile
 import tomllib
 import unittest
+import unittest.mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / "cargo-lawful"
 loader = importlib.machinery.SourceFileLoader("cargo_lawful_derive", str(SCRIPT))
@@ -169,52 +171,63 @@ class Starts(unittest.TestCase):
         self.assertEqual(lawful.law_includes(entry), ["--include=other::model::*"])
 
 
-class DependencyFeatures(unittest.TestCase):
-    PACKAGE = '[[package]]\nname = "{}"\nversion = "{}"\n'
-    REGISTRY = 'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
-    CFG = dict(charon=[], aeneas=[], features=["std", "tracing/max_level_off", "log/max_level_off"])
+class SilentTracing(unittest.TestCase):
+    MACROS = "#[macro_export]\nmacro_rules! event {\n    ($e:expr) => { log($e) };\n}\n"
+    REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 
-    def workspace(self, directory, *locked):
-        root = Path(directory).resolve()
-        (root / "demo/src").mkdir(parents=True)
-        (root / "Cargo.toml").write_text('[workspace]\nresolver = "2"\nmembers = [\n  "demo",\n]\n')
-        (root / "Cargo.lock").write_text("version = 4\n\n" + "\n".join(
-            self.PACKAGE.format(name, version) + (self.REGISTRY if name != "demo" else "")
-            for name, version in locked))
-        return root, root / "target/lawful"
+    @contextlib.contextmanager
+    def workspace(self, *versions, macros=MACROS, manifest=""):
+        """A workspace that locks these versions of tracing, and what cargo metadata tells of it."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / "root"
+            (root / "demo/src").mkdir(parents=True)
+            (root / "Cargo.toml").write_text('[workspace]\nmembers = ["demo"]\n' + manifest)
+            packages, lock = [], 'version = 4\n\n[[package]]\nname = "demo"\nversion = "0.1.0"\n'
+            for version in versions:
+                source = Path(directory).resolve() / f"tracing-{version}"
+                (source / "src").mkdir(parents=True)
+                (source / "Cargo.toml").write_text("")
+                (source / "src/macros.rs").write_text(macros)
+                lock += (f'\n[[package]]\nname = "tracing"\nversion = "{version}"\nsource = "{self.REGISTRY}"\n'
+                         'checksum = "00"\ndependencies = [\n "log",\n]\n')
+                packages.append(dict(name="tracing", source=self.REGISTRY, manifest_path=str(source / "Cargo.toml")))
+            (root / "Cargo.lock").write_text(lock)
+            with unittest.mock.patch.object(lawful, "run", return_value=json.dumps(dict(packages=packages))):
+                yield root, root / "target/lawful"
 
     def test_the_view_of_the_workspace(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root, out = self.workspace(directory, ("demo", "0.1.0"), ("log", "0.4.33"), ("tracing", "0.1.44"))
-            for _ in range(2):
-                view = lawful.extraction_root(root, out, self.CFG)
-            self.assertEqual((view / "demo").resolve(), root / "demo")
-            read = lambda path: tomllib.loads((view / path).read_text())
-            self.assertEqual(read("Cargo.toml")["workspace"],
-                             dict(resolver="2", members=["lawful-features", "demo"]))
-            self.assertEqual({name: d["features"] for name, d in read("lawful-features/Cargo.toml")["dependencies"].items()},
-                             dict(tracing=["max_level_off"], log=["max_level_off"]))
-            [demo, added, *others] = read("Cargo.lock")["package"]
-            self.assertEqual(added, dict(name="lawful-features", version="0.0.0", dependencies=["log", "tracing"]))
-            self.assertEqual([demo, *others], tomllib.loads((root / "Cargo.lock").read_text())["package"])
+        other = '\n[patch.crates-io]\nlog = { path = "log" }\n'
+        for manifest in "", other:
+            with self.subTest(manifest), self.workspace("0.1.44", manifest=manifest) as (root, out):
+                for _ in range(2):
+                    view = lawful.extraction_root(root, out, dict(silence=True))
+                self.assertEqual((view / "demo").resolve(), root / "demo")
+                patch = tomllib.loads((view / "Cargo.toml").read_text())["patch"]["crates-io"]
+                self.assertEqual(patch, {"tracing": {"path": str(out / "tracing")},
+                                         **({"log": {"path": "log"}} if manifest else {})})
+                before, after = (tomllib.loads((d / "Cargo.lock").read_text())["package"] for d in (root, view))
+                del before[1]["source"], before[1]["checksum"]
+                self.assertEqual(before, after)
+                source = root.parent / "tracing-0.1.44/src/macros.rs"
+                copy = out / "tracing/src/macros.rs"
+                self.assertEqual(copy.read_text(), self.MACROS.replace(
+                    "event {\n", "event {\n    ($($event:tt)*) => {{}};\n"))
+                self.assertEqual(copy.stat().st_mtime_ns, source.stat().st_mtime_ns)
 
-    def test_only_with_features_of_dependencies(self):
-        cfg = dict(self.CFG, features=["std"])
-        self.assertEqual(lawful.extraction_root(Path("root"), Path("out"), cfg), Path("root"))
-        entry = dict(crate="demo", impls=[], claims=[])
-        package = dict(name="demo", features=["std"])
-        self.assertEqual(lawful.charon_options(cfg, package, entry, [], []),
-                         ["--", "--locked", "--lib", "-p", "demo", "--features", "std"])
-        self.assertEqual(lawful.charon_options(self.CFG, package, entry, [], []),
-                         ["--fold-constant-branches", "--", "--locked", "--lib", "-p", "demo",
-                          "-p", "lawful-features", "--features", "std"])
+    def test_only_where_it_is_set(self):
+        self.assertEqual(lawful.extraction_root(Path("root"), Path("out"), dict(silence=False)), Path("root"))
+        cfg = dict(charon=[], aeneas=[], features=None, package={"demo": {
+            "silence-tracing": True, "part": {"tree": dict(claims=["a"])}}, "other": {}})
+        self.assertEqual([lawful.package_cfg(cfg, n)["silence"] for n in ("demo", "demo.tree", "other", "none")],
+                         [True, True, False, False])
 
-    def test_a_dependency_without_one_locked_version(self):
-        for versions in [], ["0.3.0", "0.4.33"]:
-            with self.subTest(versions), tempfile.TemporaryDirectory() as directory:
-                root, out = self.workspace(directory, ("tracing", "0.1.44"), *(("log", v) for v in versions))
-                with self.assertRaisesRegex(ValueError, "features of log need exactly one version"):
-                    lawful.extraction_root(root, out, self.CFG)
+    def test_what_it_does_not_know(self):
+        for versions, macros, reason in (((), self.MACROS, "exactly one version"),
+                                         (("0.1.44", "0.2.0"), self.MACROS, "exactly one version"),
+                                         (("0.1.44",), "macro_rules! other {\n}\n", "does not know")):
+            with self.subTest(versions), self.workspace(*versions, macros=macros) as (root, out):
+                with self.assertRaisesRegex(ValueError, reason):
+                    lawful.extraction_root(root, out, dict(silence=True))
 
 
 class Config(unittest.TestCase):
@@ -227,14 +240,17 @@ class Config(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "remove -"):
                         lawful.config(Path(root))
 
-    def test_a_feature_of_a_dependency_belongs_to_a_package(self):
+    def test_silence_tracing_and_the_features_of_dependencies(self):
         with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "lawful.toml"
-            path.write_text(f'version = "{lawful.VERSION}"\n[package.demo]\nfeatures = ["log/max_level_off"]\n')
-            lawful.config(Path(root))
-            path.write_text(f'version = "{lawful.VERSION}"\nfeatures = ["log/max_level_off"]\n')
-            with self.assertRaisesRegex(ValueError, r"set it in \[package"):
-                lawful.config(Path(root))
+            def configure(text):
+                (Path(root) / "lawful.toml").write_text(f'version = "{lawful.VERSION}"\n{text}\n')
+                return lawful.config(Path(root))
+            self.assertTrue(configure("[package.demo]\nsilence-tracing = true")["package"]["demo"]["silence-tracing"])
+            for text in ('features = ["tracing/max_level_off"]', '[package.demo]\nfeatures = ["tracing/max_level_off"]'):
+                with self.assertRaisesRegex(ValueError, "silence-tracing = true"):
+                    configure(text)
+            for text in "[package.demo]\nsilence-tracing = 1", "silence-tracing = true":
+                self.assertRaises(ValueError, configure, text)
 
     def test_derived_options_are_not_accepted(self):
         for option in ("--exclude=demo::T::a", "--start-from=demo::f", "--start-from-pub"):
