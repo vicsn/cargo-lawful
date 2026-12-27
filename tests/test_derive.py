@@ -218,6 +218,15 @@ class DependencyFeatures(unittest.TestCase):
 
 
 class Config(unittest.TestCase):
+    def test_assumptions_about_drops_are_not_accepted(self):
+        for option in '"-assume-pure-drop", "demo::T"', '"--assume-pure-drop", "demo::T"', '"-ignore-drop-code"':
+            for table in ["", "[package.demo]\n", '[package.demo.part.tree]\nclaims = ["a"]\n']:
+                with self.subTest(option + table), tempfile.TemporaryDirectory() as root:
+                    (Path(root) / "lawful.toml").write_text(
+                        f'version = "{lawful.VERSION}"\n{table}aeneas = [{option}]\n')
+                    with self.assertRaisesRegex(ValueError, "remove -"):
+                        lawful.config(Path(root))
+
     def test_a_feature_of_a_dependency_belongs_to_a_package(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "lawful.toml"

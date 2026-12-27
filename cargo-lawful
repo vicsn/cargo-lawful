@@ -20,11 +20,14 @@ if sys.version_info < (3, 11):
 import tomllib  # noqa: E402
 
 BUNDLE = Path(__file__).resolve().parent
+sys.path.insert(0, str(BUNDLE))
+import drops  # noqa: E402
+
 CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.26.0"
+VERSION = "0.27.0"
 KEYS = {"version", "backend", "release", "charon", "aeneas", "anneal", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -38,6 +41,8 @@ MODEL_KEYS = {"path", "git", "rev", "crates"}
 FEATURES_PACKAGE = "lawful-features"
 # The options of Charon that cargo lawful derives and lawful.toml can not set, with their variants.
 DERIVED = ("--exclude", "--start-from")
+# The options of Aeneas that lawful.toml can not set: cargo lawful verifies the drops.
+DROPS = ("-assume-pure-drop", "-ignore-drop-code")
 # The tables that no extraction depends on.
 REPORT_KEYS = {"coverage", "lint"}
 # The linters, in the order lint runs them.
@@ -336,6 +341,10 @@ def config(root):
         if given := [a for a in options.get("charon", []) if a.startswith(DERIVED)]:
             raise ValueError(f"{CONFIG}: remove {given[0]}: cargo lawful derives --exclude and "
                              "--start-from, and accepts none")
+        # Aeneas also accepts two dashes.
+        if given := [a for a in options.get("aeneas", []) if re.sub("^--", "-", a).startswith(DROPS)]:
+            raise ValueError(f"{CONFIG}: remove {given[0]}: cargo lawful verifies which drops have no "
+                             "effect, and accepts no assumption about them")
     if given := [f for f in cfg["features"] or [] if "/" in f]:
         raise ValueError(f"{CONFIG}: {given[0]} is a feature of a dependency: set it in [package.<name>]")
     # [models] is one model directory, [[models]] a list of them; an empty table names none.
@@ -924,6 +933,57 @@ def charon_options(cfg, package, entry, models, derived):
             *(["-p", FEATURES_PACKAGE] if selected else []), *features(cfg, package)]
 
 
+def verified_drops(root, out, cfg, package, llbc, models):
+    """The options that make Aeneas translate the drops of some types as nothing: the types of llbc
+    whose implementation of Drop drops.py verifies, on a translation of these implementations with
+    the bodies of everything that they call."""
+    crate = drops.Destructors(json.loads(llbc.read_bytes())["translated"])
+
+    dropped = {n: path for n in crate.drop_impls() if n in crate.types and (path := crate.type_path(n))
+               and path.split("::")[0] not in STD}
+    if not dropped:
+        return []
+    # The types whose drops these may run: the crate may lack their implementations of Drop.
+    arguments = {n: crate.type_path(n) for n in drops.arguments(crate, {
+        n: range(len(crate.types[n]["generics"]["types"])) for n in dropped})}
+    key = package["name"], *sorted(dropped.values()), None, *sorted({*arguments.values()} - {None})
+    if key not in DROPS_FOUND:
+        progress = Progress("Verifying")
+
+        def translate(starts):
+            path = out / "drops.llbc"
+            path.unlink(missing_ok=True)
+            # Charon may fail on some bodies: the drops that run them stay unverified.
+            run(extraction_root(root, out, cfg), tools_paths(cfg)[0], "cargo", "--preset=aeneas", "--dest-file", path,
+                "--extract-opaque-bodies", *starts, *models, "--", "--locked", "--lib", "-p", package["name"],
+                *(["-p", FEATURES_PACKAGE] if dependency_features(cfg) else []), *features(cfg, package),
+                CARGO_TARGET_DIR=out / "cache/charon", RUSTFLAGS=capped_rustflags(), check=False, progress=progress)
+            return json.loads(path.read_bytes())["translated"] if path.exists() else None
+
+        DROPS_FOUND[key] = drops.verdicts(translate, dropped.values(), {*arguments.values()} - {None})
+        progress.clear()
+    results, missing = DROPS_FOUND[key], drops.Unverified("it is not translated")
+    found = {n: results[path] for n, path in arguments.items() if path in results}
+    found |= {n: results.get(path, missing) for n, path in dropped.items()}
+    pure = {n: result for n, result in found.items() if not isinstance(result, Exception)}
+    # An argument that its path does not tell may implement Drop.
+    known = {n: path is None or path in results for n, path in arguments.items()}
+    while unsafe := drops.unsafe_instances(crate, pure, known):
+        del pure[number := min(unsafe)]
+        found[number] = drops.Unverified("the crate uses it with a type whose drop may have an effect")
+    for number, path in sorted(dropped.items(), key=lambda item: item[1]):
+        if number in pure:
+            status("Verified", f"the drop of {path} has no effect")
+        else:
+            # Aeneas translates the code of the drop, or rejects it.
+            status("Kept", f"the drop of {path}, which may have an effect: {found[number]}")
+    return [option for n, path in dropped.items() if n in pure for option in ("-assume-pure-drop", path)]
+
+
+# The results of the verification of drops, by package and types: a run extracts a package many times.
+DROPS_FOUND = {}
+
+
 def extract(root, out, cfg, package, entry, derived=()):
     """Charon and Aeneas on the production crate, starting from its lawful implementations, with
     the options of lawful.toml and the derived ones."""
@@ -951,7 +1011,8 @@ def extract(root, out, cfg, package, entry, derived=()):
             raise ValueError(f"Charon failed on {package['name']} (exit {code})")
         # Aeneas still writes the files when it fails to translate a body, which it replaces
         # with sorry: install them and report the failure, so that it stays visible.
-        code = run(root, aeneas, *AENEAS, *cfg["aeneas"], "-dest", stage,
+        code = run(root, aeneas, *AENEAS, *cfg["aeneas"],
+                     *verified_drops(root, out, cfg, package, llbc, models), "-dest", stage,
                      "-subdir", f"{lib}/Gen", llbc, check=False,
                      progress=progress, span=(0.7, 1.0))
         (out / "aeneas.log").write_text(LAST_OUTPUT)

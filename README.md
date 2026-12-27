@@ -225,7 +225,7 @@ workspace root holds the rest: the assumptions, which need an audit, and the inc
 depend on the proofs.
 
 ```toml
-version = "0.26.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.27.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # includes: bodies the proofs read (full crate names)
   "--include=my_codec::decode",
@@ -303,6 +303,27 @@ to the workspace's `aeneas`).
 the extraction starts, and leaves out the methods of the trait that none of them reaches, or of a trait
 of the standard library only those that Aeneas names. Charon reports an error if a method that is left
 out is called after all. `lawful.toml` can set neither `--exclude` nor `--start-from`.
+
+### Drops
+
+Aeneas translates the drop of a value as nothing, which is right only if the destructor that runs has no
+effect that the proofs could miss. For each type of the extraction that implements `Drop`, cargo lawful
+translates the implementation again, with the bodies of everything that it calls and the
+[models](#models-of-dependencies), and verifies (`drops.py`) that it returns on every value and only
+writes the memory of the dropped value. `extract` reports the drops that it verified. Aeneas translates
+the calls of the others, or rejects them. A drop is not verified if it writes through a borrow, may
+panic, computes numbers that may overflow, or has a loop which does not take an element from the same
+slice iterator each time. Nor is it if it calls a method of a trait on a value of a generic parameter, as
+that of `Zeroizing<Z>` does. If it
+drops values of a generic parameter, the drop of every type that stands for the parameter must have no
+effect either, also where only the calls of generic functions tell this type.
+
+The model of `zeroize` in [aeneas-models](https://github.com/vicsn/aeneas-models) lets this work for
+the destructors that wipe secrets with this crate, whose own code uses volatile writes and assembly.
+
+The verification assumes that the `unsafe` code it interprets has no undefined behavior, and trusts its
+description of a few functions of the standard library (`PRIMITIVES` in `drops.py`). `lawful.toml` can set
+neither `-assume-pure-drop` nor `-ignore-drop-code`.
 
 It blames the item where a failure arises, not the items that fail because they use it, never
 leaves opaque a function of the crate under proof or an item where extraction starts, and stops
@@ -479,7 +500,7 @@ With `backend = "anneal"`, [Anneal](https://github.com/google/anneal) checks the
 semantics of the crate's MIR instead of an Aeneas extraction:
 
 ```toml
-version = "0.26.0"
+version = "0.27.0"
 backend = "anneal"
 release = "0.2.0-alpha.18"   # the cargo-anneal version, which must be on PATH
 anneal = []                  # extra options of cargo anneal verify
