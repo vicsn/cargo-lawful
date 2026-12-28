@@ -745,7 +745,7 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
 [refinedrust]: https://doi.org/10.1145/3839484
 [hax]: https://pereq.dev/hax/manual/
 [keal]: https://github.com/QED-it/keal
-[rocq-of-rust]: https://github.com/lawful-land/rocq-of-rust
+[rocq-of-rust]: https://github.com/formal-land/rocq-of-rust
 
 ## Future work
 
