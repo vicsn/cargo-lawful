@@ -341,6 +341,23 @@ def copytree(src, dst):
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(*IGNORED), dirs_exist_ok=True)
 
 
+# What lawful.toml no longer accepts: the version that removed it, and what to write instead. An
+# entry stays for REMOVED_WINDOW minor versions, which a test checks; after that the key is an
+# unknown key like any other, and CHANGELOG.md still says what replaced it.
+REMOVED_WINDOW = 5
+REMOVED = {
+    "coverage.models.tested": (
+        "0.35.0", "a model that no law proves to match production is a model only, whether a test "
+        "compares the two or not. List it in unlinked"),
+}
+
+
+def removed(key):
+    """The error for a key of lawful.toml that a recent version removed."""
+    since, advice = REMOVED[key]
+    return ValueError(f"{CONFIG}: {key} is gone since {since}: {advice}")
+
+
 def check_table(value, where, required=(), optional=()):
     """Check that value is a table with the required keys and no others than the optional ones. Each
     key is a pair of its name and its type: str, list (of strings) or None."""
@@ -359,10 +376,6 @@ def check_table(value, where, required=(), optional=()):
 def check_reports(cfg):
     """Check the tables [coverage] and [lint], which configure reports about laws and code."""
     coverage = cfg.get("coverage", {})
-    if isinstance(coverage, dict) and any(isinstance(coverage.get(k), str)
-                                          for k in ("exceptions", "refinements", "models")):
-        raise ValueError(f"{CONFIG}: since 0.23.0, coverage.exceptions, refinements and models are "
-                         "arrays of tables in this file, not paths")
     check_table(coverage, "[coverage]", optional=[
         ("packages", list), ("exceptions", None), ("refinements", None), ("models", None)])
     entries = dict(
@@ -376,9 +389,7 @@ def check_reports(cfg):
             raise ValueError(f"{CONFIG}: coverage.{kind} must be an array of tables")
         for entry in listed:
             if kind == "models" and isinstance(entry, dict) and "tested" in entry:
-                raise ValueError(f"{CONFIG}: tested of [[coverage.models]] is gone since 0.35.0: a model "
-                                 "that no law proves to match production is a model only, whether a "
-                                 "test compares the two or not. List it in unlinked")
+                raise removed("coverage.models.tested")
             check_table(entry, f"[[coverage.{kind}]]", **keys)
     lint = cfg.get("lint", {})
     check_table(lint, "[lint]", optional=[("diff", None)])
@@ -394,13 +405,6 @@ def config(root, missing_ok=False):
     if not path.is_file() and not missing_ok:
         raise ValueError(f"no {CONFIG} at the workspace root {root}")
     cfg = tomllib.loads(path.read_text()) if path.is_file() else dict(version=VERSION)
-    if "proofs" in cfg:
-        raise ValueError(f"{CONFIG}: [proofs] is gone since 0.14.0: set artifacts = \"<dir>\" or "
-                         "pass --artifacts <dir>, the directory of the proofs (each package's in "
-                         "<dir>/<Lib>)")
-    if "backend" in cfg or "anneal" in cfg:
-        raise ValueError(f"{CONFIG}: backend and anneal are gone since 0.30.0: the Anneal backend is "
-                         "on the branch anneal of cargo lawful, and this one always uses Aeneas")
     unknown = set(cfg) - KEYS
     if unknown:
         raise ValueError(f"unknown keys in {CONFIG}: {sorted(unknown)}")
@@ -690,6 +694,34 @@ def names_lawful_code(package, laws_module):
     return len(declared) == len(modules)
 
 
+def rustdoc_json(root, target, selection, bootstrap, private, options=(), progress=None,
+                 span=(0.0, 1.0)):
+    """Have cargo doc write the rustdoc JSON of the packages selection into the Cargo target
+    directory target (in its doc/). With private, the documentation is of every item and with
+    cfg(lawful): what the laws are tracked in. Otherwise it is what the users of a crate see.
+    RUSTC_BOOTSTRAP, which the JSON needs, is bootstrap: the crates it is scoped to, or "1".
+    Returns the exit status and the output."""
+    flags = " -Z unstable-options --output-format json --cap-lints warn"
+    env = dict(RUSTC_BOOTSTRAP=bootstrap)
+    if private:
+        env.update(RUSTDOCFLAGS=rustflags("RUSTDOCFLAGS") + flags + " --document-private-items",
+                   RUSTFLAGS=capped_rustflags())
+    else:
+        env.update(RUSTDOCFLAGS=os.environ.get("RUSTDOCFLAGS", "") + flags)
+    return attempt(root, "cargo", "doc", "--locked", "--lib", "--no-deps", *options,
+                   *[arg for name in selection for arg in ("-p", name)], "--target-dir", target,
+                   progress=progress, span=span, **env)
+
+
+def public_docs(root, target, libs):
+    """The public rustdoc JSON of the workspace libraries libs, by crate."""
+    code, output = rustdoc_json(root, target, [p["name"] for p in libs],
+                                ",".join(p["crate"] for p in libs), private=False)
+    if code:
+        raise Failure(f"cargo doc failed with exit status {code}", output)
+    return {p["crate"]: target / "doc" / f"{p['crate']}.json" for p in libs}
+
+
 def document(root, out, cfg, chosen, verb="Laws tracked", laws_module=None):
     """Private rustdoc JSON of every chosen package, with cfg(lawful), in one Cargo invocation per
     set of features. Returns the packages that are documented: all of them, or with laws_module
@@ -711,15 +743,11 @@ def document(root, out, cfg, chosen, verb="Laws tracked", laws_module=None):
     for done, (enabled, group) in enumerate(groups.items()):
         # With laws_module, a package that does not compile is ours to report (below).
         with quietly(bool(laws_module)):
-            code, output = attempt(
-                   root, "cargo", "doc", "--locked", "--lib", "--no-deps",
-                   *(["--keep-going"] if laws_module else []),
-                   *[a for p in group for a in ("-p", p["name"])],
-                   *(["--features", ",".join(enabled)] if enabled else []), "--target-dir", out / "cargo",
-                   RUSTDOCFLAGS=rustflags("RUSTDOCFLAGS") + " -Z unstable-options --output-format json "
-                   "--document-private-items --cap-lints warn", RUSTFLAGS=capped_rustflags(),
-                   RUSTC_BOOTSTRAP=",".join(p["crate"] for p in group), progress=progress,
-                   span=(done / len(groups), (done + 1) / len(groups)))
+            code, output = rustdoc_json(
+                root, out / "cargo", [p["name"] for p in group], ",".join(p["crate"] for p in group),
+                private=True, progress=progress, span=(done / len(groups), (done + 1) / len(groups)),
+                options=[*(["--keep-going"] if laws_module else []),
+                         *(["--features", ",".join(enabled)] if enabled else [])])
         if code and not laws_module:
             raise Failure(f"cargo doc failed with exit status {code}", output)
         failed = failed or (code and output)
@@ -2239,15 +2267,14 @@ def document_packages(root, out, cfg, specs):
     if not specs:
         return
     progress = Progress("Documenting")
-    selection = [a for s in sorted(specs) for a in ("-p", s)]
     enabled = [f"{s.split('@')[0]}/{f}" for s, fs in specs.items()
                for f in package_cfg(cfg, s.split('@')[0])["features"] or () if f in fs]
-    run(root, "cargo", "doc", "--locked", "--lib", "--no-deps", *selection,
-        *(["--features", ",".join(enabled)] if enabled else []), "--target-dir", out / "cargo",
-        RUSTDOCFLAGS=rustflags("RUSTDOCFLAGS") + " -Z unstable-options --output-format json "
-        "--document-private-items --cap-lints warn", RUSTFLAGS=capped_rustflags(),
-        RUSTC_BOOTSTRAP="1", progress=progress)
+    code, output = rustdoc_json(root, out / "cargo", sorted(specs), "1", private=True,
+                                options=["--features", ",".join(enabled)] if enabled else [],
+                                progress=progress)
     progress.clear()
+    if code:
+        raise Failure(f"cargo doc failed with exit status {code}", output)
 
 
 def public_path(doc, item_id):
@@ -2792,13 +2819,7 @@ def coverage(root, out, cfg, metadata, entries, args):
                    for line in path.read_text().splitlines() if line.count("\t") == 6}
         names.extend(workspace[c] for c in sorted(reached) if c in workspace)
     libs = packages(root, metadata, sorted(set(names)))
-    docs = dest / "cargo"
-    run(root, "cargo", "doc", "--locked", "--lib", "--no-deps", "--target-dir", docs,
-        *(arg for p in libs for arg in ("-p", p["name"])),
-        RUSTDOCFLAGS=os.environ.get("RUSTDOCFLAGS", "") +
-        " -Z unstable-options --output-format json --cap-lints warn",
-        RUSTC_BOOTSTRAP=",".join(p["crate"] for p in libs))
-    rustdoc = {p["crate"]: docs / "doc" / f"{p['crate']}.json" for p in libs}
+    rustdoc = public_docs(root, dest / "cargo", libs)
     if not args.reverse:
         report("public.py", "--laws", *pairs, "--rustdoc", *rustdoc.values(),
                "--tsv", dest / "public.tsv", "--config", root / CONFIG, *mode,
@@ -2920,13 +2941,7 @@ def audit(root, out, cfg, metadata, result, args):
         workspace = {p["crate"]: p["name"] for p in packages(root, metadata, None)}
         names.extend(workspace[c] for c in sorted(reached_crates) if c in workspace)
         libs = packages(root, metadata, sorted(set(names)))
-        docs = dest / "cargo"
-        run(root, "cargo", "doc", "--locked", "--lib", "--no-deps", "--target-dir", docs,
-            *(arg for p in libs for arg in ("-p", p["name"])),
-            RUSTDOCFLAGS=os.environ.get("RUSTDOCFLAGS", "") +
-            " -Z unstable-options --output-format json --cap-lints warn",
-            RUSTC_BOOTSTRAP=",".join(p["crate"] for p in libs))
-        rustdoc_paths = [str(docs / "doc" / f"{p['crate']}.json") for p in libs]
+        rustdoc_paths = [str(path) for path in public_docs(root, dest / "cargo", libs).values()]
 
     git_rev = None
     try:

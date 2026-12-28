@@ -139,5 +139,15 @@ class Scaffold(unittest.TestCase):
         self.assertEqual(lawful.public_path(doc, 3), "k::N3f1")
 
 
+
+class Removed(unittest.TestCase):
+    def test_the_advice_for_a_removed_key_is_recent(self):
+        """An entry of REMOVED is deleted once it is older than the window: see CONTRIBUTING.md."""
+        minor = lawful.version_tuple(lawful.VERSION)[1]
+        for key, (since, _) in lawful.REMOVED.items():
+            with self.subTest(key):
+                self.assertLessEqual(minor - lawful.version_tuple(since)[1], lawful.REMOVED_WINDOW)
+
+
 if __name__ == "__main__":
     unittest.main()
