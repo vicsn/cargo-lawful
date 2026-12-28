@@ -71,8 +71,13 @@ trusted code and assumptions each law (and each `Lawful*` trait implementation) 
 cargo lawful audit -p my-crate                   # Markdown report on stdout
 cargo lawful audit -p my-crate -o audit.md       # write Markdown to a file
 cargo lawful audit -p my-crate --format json     # machine-readable JSON (or --json)
+cargo lawful audit -p my-crate --format pdf -o audit.pdf   # a PDF, typeset with Typst
 cargo lawful audit --law my_law                  # report one law
 ```
+
+The PDF needs [Typst](https://github.com/typst/typst) on `PATH`; its template is `audit/report.typ`,
+which reads the JSON report. In the lists of what a law reaches, a function is named by its name, a
+type as `type T`, and a trait implementation as `impl Trait for T`.
 
 The report requires a current extraction, notes whether the proofs are current, and lists:
 

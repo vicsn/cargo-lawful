@@ -3,7 +3,7 @@
 
 Inputs:
   --input    JSON manifest written by `cargo lawful audit`
-  --format   md (default) or json
+  --format   md (default), json, or pdf (needs Typst on PATH, and --output)
   --output   output file path (default: stdout)
 """
 
@@ -12,7 +12,10 @@ import collections
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 
 sys.dont_write_bytecode = True
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -115,6 +118,7 @@ def parse_audit_tsv(path, module):
         if name not in items:
             items[name] = {
                 "fns": {},
+                "types": set(),
                 "fn_order": [],
                 "assumed_traits": [],
                 "externals": [],
@@ -128,9 +132,11 @@ def parse_audit_tsv(path, module):
         if not fields:
             continue
         tag = fields[0]
-        if tag == "fn" and len(fields) == 8:
+        if tag in ("fn", "type") and len(fields) == 8:
             _, item, lean, rust, file, lo, hi, calls = fields
             rec = ensure(item)
+            if tag == "type":
+                rec["types"].add(lean)
             if lean not in rec["fns"]:
                 rec["fn_order"].append(lean)
             rec["fns"][lean] = (rust, file, int(lo), int(hi), calls.split())
@@ -434,6 +440,33 @@ class Checklist:
         }
 
 
+def short(text):
+    """A Rust type or trait as its last names: without the modules of its paths, and without its
+    generic arguments."""
+    out, depth = "", 0
+    for c in text:
+        depth += c == "<"
+        if not depth:
+            out += c
+        depth -= c == ">"
+    return re.sub(r"(?:\w+::)+", "", out)
+
+
+def describe(rust, is_type):
+    """What a reached definition is, and the name the report shows for it: a function by its
+    name (a closure with the function it is in), a type as `type T`, and a trait implementation,
+    whose path ends with the implementation, as `impl Trait for T`."""
+    elements = pattern_elements(rust)
+    last = elements[-1]
+    if last.startswith("{impl ") and last.endswith("}"):
+        return "impl", short(last[1:-1])
+    if is_type:
+        return "type", "type " + short(last)
+    if last.startswith("{") and len(elements) > 1:
+        return "fn", f"{short(elements[-2])}::{last}"
+    return "fn", short(last)
+
+
 def reached_code(module, rec, checklist):
     """Sort the functions that an item reaches by where they are: lawful code by role and file,
     models by crate and file, and the lines of each kind, with where the item itself is."""
@@ -445,7 +478,9 @@ def reached_code(module, rec, checklist):
         rust, file, lo, hi, _ = rec["fns"][lean]
         if item_file is None and file:
             item_file, item_lines = repo_path(module, file) or file, [lo, hi]
-        function, span = {"rust": rust, "lo": lo, "hi": hi}, range(lo, hi + 1)
+        kind, name = describe(rust, lean in rec["types"])
+        function = {"rust": rust, "kind": kind, "name": name, "lo": lo, "hi": hi}
+        span = range(lo, hi + 1)
         if model_hit := parse_model_path(file):
             mcrate, mfile = model_hit
             models[mcrate][mfile].append(function)
@@ -660,9 +695,10 @@ def render_checklist(s):
 
 
 def render_functions(prefix, files):
-    """One line per file, with its functions and their lines."""
+    """One line per file, with what the law reaches there (functions, types and trait
+    implementations) and their lines."""
     return [f"  - {prefix}`{f['file']}`: "
-            + ", ".join(f"`{fn['rust'].split('::')[-1]}` ({fn['lo']}-{fn['hi']})" for fn in f["functions"])
+            + ", ".join(f"`{fn['name']}` ({fn['lo']}-{fn['hi']})" for fn in f["functions"])
             for f in files]
 
 
@@ -717,16 +753,40 @@ def render_markdown(report):
     return "\n".join(out).rstrip() + "\n"
 
 
+def render_pdf(report, output):
+    """Typeset the report as a PDF with Typst, from the template report.typ beside this script,
+    which reads the report as JSON."""
+    typst = shutil.which("typst")
+    if not typst:
+        sys.exit("audit: --format pdf needs Typst on PATH (https://github.com/typst/typst); "
+                 "the formats md and json need nothing")
+    with tempfile.TemporaryDirectory() as directory:
+        work = Path(directory)
+        (work / "report.json").write_text(json.dumps(report))
+        shutil.copyfile(Path(__file__).with_name("report.typ"), work / "report.typ")
+        done = subprocess.run([typst, "compile", "--root", work, "--input", "data=report.json",
+                               work / "report.typ", work / "report.pdf"], capture_output=True, text=True)
+        if done.returncode:
+            sys.exit("audit: typst failed:\n" + done.stderr)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(work / "report.pdf", output)
+
+
 def main():
     """Read the manifest, and write the report in the format asked for."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, help="JSON manifest written by cargo lawful audit")
-    parser.add_argument("--format", choices=["md", "json"], default="md")
+    parser.add_argument("--format", choices=["md", "json", "pdf"], default="md")
     parser.add_argument("-o", "--output", help="write report here instead of stdout")
     args = parser.parse_args()
 
     manifest = json.loads(Path(args.input).read_text())
     report = analyze(manifest)
+    if args.format == "pdf":
+        if not args.output:
+            parser.error("--format pdf needs --output")
+        render_pdf(report, Path(args.output))
+        return 0
     rendered = json.dumps(report, indent=2) + "\n" if args.format == "json" else render_markdown(report)
     if args.output:
         out_path = Path(args.output)

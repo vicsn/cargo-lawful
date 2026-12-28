@@ -3,6 +3,13 @@
 What each version changed. lawful.toml names the version it is written for, so a workspace
 that moves to a new one reads the entries between the two.
 
+## 0.38.0
+
+- `cargo lawful audit --format pdf -o <file>` exports the report as a PDF. It needs Typst on `PATH`.
+- The audit report names a trait implementation as `impl Trait for T` and a type as `type T`,
+  where it showed the end of a path or listed a type as a function. Each entry of the JSON report
+  has a `kind` (fn, type or impl) and a `name`.
+
 ## 0.37.0
 
 - The code is the package `cargo_lawful`, which the script `cargo-lawful` starts. Keep the whole

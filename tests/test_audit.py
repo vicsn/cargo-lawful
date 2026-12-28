@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,8 @@ aeneas = [
             "fn\tlaw_a\tdemo.lawful.laws.law_a\tdemo::lawful::laws::law_a\tsrc/lawful/laws.rs\t10\t20\tdemo.lawful.environment.model.step demo.prod_fn",
             "fn\tlaw_a\tdemo.lawful.environment.model.step\tdemo::lawful::environment::model::step\tsrc/lawful/environment/model.rs\t30\t40\tbytes.Bytes.len",
             "fn\tlaw_a\tdemo.prod_fn\tdemo::prod_fn\tsrc/lib.rs\t1\t30\t",
+            "type\tlaw_a\tdemo.lawful.environment.model.State\tdemo::lawful::environment::model::State\tsrc/lawful/environment/model.rs\t3\t3\t",
+            "fn\tlaw_a\tdemo.lawful.environment.model.State.Insts.Step\tdemo::lawful::environment::model::{impl demo::lawful::environment::model::Step<dep::T> for demo::lawful::environment::model::State<H>}\tsrc/lawful/environment/model.rs\t5\t8\t",
             "fn\tlaw_a\tbytes.Bytes.len\tbytes::Bytes::len\t/models/bytes/src/bytes.rs\t5\t9\t",
             "external\tlaw_a\tdemo.Externals\tdep_metrics_Gauge_metric_inc\t",
             "opaque_type\tlaw_a\tdemo.ExplicitOpaque\tdep::ExplicitOpaque\t/cargo/dep/src/lib.rs\t1\t1",
@@ -162,6 +165,10 @@ aeneas = [
         self.assertEqual(law_b["abstract_externals"], [])
         self.assertEqual(law_b["model_crates"], [])
         self.assertEqual(law_b["opaque_types"], [])
+        # A type and a trait implementation are named as such, not as functions.
+        model = next(f for f in law_a["lawful_code"]["model"] if f["file"].endswith("model.rs"))
+        self.assertEqual([(f["kind"], f["name"]) for f in model["functions"]],
+                         [("type", "type State"), ("impl", "impl Step for State"), ("fn", "step")])
 
     def test_markdown_export_to_file(self):
         out_path = self.root / "report.md"
@@ -176,6 +183,16 @@ aeneas = [
         self.assertNotIn("dep::metrics::_::metric_dec", md)
         self.assertIn("demo::Secret", md)
         self.assertIn("demo::GLOBAL_TABLE", md)
+        self.assertIn("`type State` (3-3), `impl Step for State` (5-8), `step` (30-40)", md)
+
+    @unittest.skipUnless(shutil.which("typst"), "the PDF needs Typst")
+    def test_pdf_export(self):
+        out_path = self.root / "report.pdf"
+        self.run_audit("--format", "pdf", "-o", str(out_path))
+        self.assertEqual(out_path.read_bytes()[:5], b"%PDF-")
+        res = subprocess.run([sys.executable, "-I", str(SCRIPT), "--input", str(self.root / "input.json"),
+                              "--format", "pdf"], cwd=self.root, capture_output=True, text=True)
+        self.assertIn("--format pdf needs --output", res.stderr)
 
 
 if __name__ == "__main__":

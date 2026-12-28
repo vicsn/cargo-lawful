@@ -7,7 +7,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.37.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.38.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",

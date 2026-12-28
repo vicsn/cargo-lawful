@@ -12,7 +12,7 @@ from .models import describe_models, locked_versions, models_root
 from .lean import extraction_project, lean_name, lean_report, model_file
 
 # The kinds of rows that the checker prints for an audit.
-ROWS = ("fn", "assumed_trait", "external", "opaque_type", "opaque_fn")
+ROWS = ("fn", "type", "assumed_trait", "external", "opaque_type", "opaque_fn")
 
 
 def audit_rows(data, models, law=None):
@@ -23,7 +23,7 @@ def audit_rows(data, models, law=None):
         fields = line.split("\t")
         if not fields or fields[0] not in ROWS or (law and fields[1] != law):
             continue
-        if fields[0] == "fn" and len(fields) == 8:
+        if fields[0] in ("fn", "type") and len(fields) == 8:
             fields[4] = model_file(models, fields[3], fields[4])
         kept.append("\t".join(fields) + "\n")
     return "".join(kept)
@@ -46,7 +46,7 @@ def entry_traces(lean, dest, entry, models, law):
         path.write_text(rows)
         for row in rows.splitlines():
             fields = row.split("\t")
-            if fields[0] == "fn" and len(fields) == 8:
+            if fields[0] in ("fn", "type") and len(fields) == 8:
                 reached.add(fields[3].split("::", 1)[0])
         traces.append(dict(kind="law", module=name, path=str(path)))
     if entry.get("impls") and not law:
@@ -137,6 +137,8 @@ def audit(root, out, cfg, metadata, result, args):
     ))
     command = [sys.executable, "-I", BUNDLE / "audit/report.py", "--input", str(inputs),
                "--format", "json" if args.json else args.format]
+    if args.format == "pdf" and not args.output:
+        raise ValueError("--format pdf needs --output: a PDF is not written to the terminal")
     if args.output:
         command += ["--output", str(args.output)]
     if subprocess.run(command, cwd=root).returncode:

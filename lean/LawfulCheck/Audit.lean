@@ -10,7 +10,8 @@ tab-separated tagged records for each law (or `Lawful*` trait implementation's t
 
 * `fn\t<item>\t<lean>\t<rust>\t<file>\t<lo>\t<hi>\t<calls>` — every extracted definition under
   the crate's root namespace that the item reaches through definition bodies (plus any `Assumed*`
-  trait laws in its signature).
+  trait laws in its signature). The tag is type instead of fn for a definition of a type, such as
+  a tuple struct.
 * `assumed_trait\t<item>\t<trait>\t<trait_law>\t<rust>\t<file>\t<lo>\t<hi>` — each trait law of
   an `Assumed*` trait parameter in the item's signature.
 * `external\t<item>\t<externals>\t<field>\t<rust>` — each field of the crate's `Externals`
@@ -169,7 +170,9 @@ def auditItemLines (root : Name) (blocks : NameMap (Array Name)) (label : String
     located := located.insert c
   for (c, loc) in rows do
     let calls := " ".intercalate ((LawCoverage.direct env root located c).map toString).toList
-    lines := lines.push s!"fn\t{label}\t{c}\t{loc}\t{calls}"
+    -- Aeneas writes a tuple struct as a definition of a type: it is no function.
+    let tag := if (env.find? c).any (fun info => isTypeDecl info.type) then "type" else "fn"
+    lines := lines.push s!"{tag}\t{label}\t{c}\t{loc}\t{calls}"
   let extStruct := root ++ `Externals
   let mut usedExt : NameSet := NameSet.empty
   for c in reached do

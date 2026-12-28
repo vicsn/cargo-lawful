@@ -82,8 +82,9 @@ def arguments():
     cover.add_argument("--public", action="store_true", help="require public entrypoints")
     report = commands.add_parser("audit", parents=[common, law, as_json],
                                  help="export a report of the trusted code of each crate")
-    report.add_argument("--format", choices=["md", "json"], default="md",
-                        help="the format of the report: md (default) or json")
+    report.add_argument("--format", choices=["md", "json", "pdf"], default="md",
+                        help="the format of the report: md (default), json, or pdf, which needs "
+                        "Typst and --output")
     report.add_argument("-o", "--output", type=Path,
                         help="write the report to PATH instead of stdout")
     linter = commands.add_parser("lint", parents=[common], help="run the linters")
