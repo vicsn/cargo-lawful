@@ -103,7 +103,7 @@ class AeneasBackend(unittest.TestCase):
             # --part is not supported on audit.
             bad = lawful(root, "audit", "--part", "foo")
             self.assertNotEqual(bad.returncode, 0)
-            self.assertIn("--part does not apply to audit", bad.stderr)
+            self.assertIn("unrecognized arguments: --part", bad.stderr)
 
     def test_discovers_the_implementation_and_the_laws(self):
         with workspace_of(FIXTURE) as root:

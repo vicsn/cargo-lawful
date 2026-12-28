@@ -1,7 +1,7 @@
 # The version of cargo lawful this configuration is for.
-version = "0.36.0"
+version = "0.37.0"
 # The vicsn/aeneas build whose Charon and Aeneas extract the crates.
-release = "build-20db1d0"
+release = "build-adc5eea"
 # The trait law, which the parent library provides, is extracted without options: cargo lawful
 # includes the module of each lawful trait.
 charon = []

@@ -5,8 +5,8 @@ comments and their proofs are written. `cargo lawful lint layout` and `cargo law
 rules that say so; the rest are for review. A workspace adds what is its own (its shared models,
 its recipes, its examples) in a style file beside its lawful modules.
 
-What a proof means, and what is trusted, is in the README: [What Lean checks](../README.md#what-lean-checks)
-and [What is trusted](../README.md#what-is-trusted). In short, a proved law returns `true` on every
+What a proof means, and what is trusted, is in [What Lean checks](trust.md#what-lean-checks)
+and [What is trusted](trust.md#what-is-trusted). In short, a proved law returns `true` on every
 input, for every implementation of its traits whose functions return, so the theorem also says
 that the law terminates.
 

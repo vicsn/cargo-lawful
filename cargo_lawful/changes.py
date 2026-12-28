@@ -110,9 +110,10 @@ def reaching(function, path, rows, exact):
     return sorted(found)
 
 
-def impact(root, out, cfg, revisions, current, as_json):
-    """Report the production functions that differ between two revisions, and for each the laws
-    that reach it, how they are linked to production, or that none does."""
+def changed_functions(root, out, cfg, revisions, current):
+    """The production functions that differ between two revisions, each with the laws that reach
+    it and those that rely on it through a refinement: the result of impact, as its JSON has it.
+    current says whether the traces are of this source."""
     base, _, head = revisions.partition("..")
     changed = changed_lines(root, base, head or None)
 
@@ -159,14 +160,22 @@ def impact(root, out, cfg, revisions, current, as_json):
                 is_async=function["is_async"],
                 laws=[dict(module=m, law=c, link=links.get((m, c), "")) for m, c in laws],
                 through=through))
-    outside = sorted(path for path in changed if path not in listed)
+    return dict(base=base, head=head or None,
+                traces="current" if exact else "stale" if rows else "none", functions=report,
+                only_comments=comments, removed=removed,
+                other_files=sorted(path for path in changed if path not in listed))
+
+
+def impact(root, out, cfg, revisions, current, as_json):
+    """Report the production functions that differ between two revisions, and for each the laws
+    that reach it, how they are linked to production, or that none does."""
+    found = changed_functions(root, out, cfg, revisions, current)
     if as_json:
-        print(json.dumps(dict(base=base, head=head or None, traces="current" if exact else
-                              "stale" if rows else "none", functions=report, only_comments=comments,
-                              removed=removed,
-                              other_files=outside),
-                         indent=2))
+        print(json.dumps(found, indent=2))
         return
+    base, head, report = found["base"], found["head"], found["functions"]
+    comments, removed, outside = found["only_comments"], found["removed"], found["other_files"]
+    rows, exact = found["traces"] != "none", found["traces"] == "current"
     reached = [r for r in report if r["laws"]]
     unreached = [r for r in report if not r["laws"]]
     print(f"{len(report)} production functions differ between {base} and {head or 'the working tree'}, "

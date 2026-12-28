@@ -1,14 +1,14 @@
 # From a pull request to a law
 
 How to choose what to prove about a change, how to tell that the proof says something, and what to
-report. The commands are those of the [README](../README.md#from-a-change-to-a-law). How a lawful
+report. The commands are those of [Commands](commands.md#from-a-change-to-a-law). How a lawful
 module is laid out and how laws, their doc comments and their proofs are written is in the
 [style](style.md); a workspace that has lawful modules may add its own beside them.
 
 ## 0. Set up
 
 - Run `sh install.sh <release>` of cargo lawful, with the release that `lawful.toml` names
-  ([Requirements](../README.md#requirements)). Put the directory of the proofs where `artifacts` of
+  ([Requirements](install.md)). Put the directory of the proofs where `artifacts` of
   `lawful.toml` says.
 - Work on the branch that holds the lawful modules, with the pull request applied as one local
   commit: the diff from its merge base with the target branch to its head, and nothing else of the
