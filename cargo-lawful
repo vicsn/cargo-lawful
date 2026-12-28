@@ -27,7 +27,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.33.0"
+VERSION = "0.34.0"
 KEYS = {"version", "release", "charon", "aeneas", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -59,7 +59,7 @@ IGNORED = {".git", ".lake", "target", "__pycache__"}
 # traits. Models of dependencies come only from the directories that lawful.toml ([[models]])
 # or --models names; cargo lawful pins none.
 DEFAULT_RELEASE = "build-rust-models.local"
-FEATURES = ("formal", "lawful")
+FEATURES = ("lawful",)
 # The module whose functions returning bool are laws, by the end of its path; --laws-module
 # names another.
 LAWS_MODULE = "lawful::laws"
@@ -453,7 +453,7 @@ def locked_versions(root):
 
 
 def resolve(root, metadata, cfg):
-    """Fill in what lawful.toml leaves out: the features named lawful or lawful of the
+    """Fill in what lawful.toml leaves out: the features named lawful of the
     workspace's packages, and, for each model directory that does not list its crates, the crates
     whose model there covers every version the workspace locks. Two directories must not model
     the same crate: Charon would swap in either."""

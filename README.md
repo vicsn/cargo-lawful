@@ -303,7 +303,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.33.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.34.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",
@@ -390,7 +390,7 @@ too. [Assumptions](#assumptions) tells how to choose between an include and an a
 ### What cargo lawful derives
 
 * `release`: the build this version of cargo lawful pins (`build-rust-models.local`).
-* `features`: the features named `lawful` or `lawful` of the workspace's packages, unless the
+* `features`: the features named `lawful` of the workspace's packages, unless the
   package's table names its own.
 * `crates` of each `[[models]]`: the models of the [model directory](#models-of-dependencies)
   that cover every version of their crate the package uses. cargo lawful pins no models:
