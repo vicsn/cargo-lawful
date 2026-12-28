@@ -3,6 +3,7 @@
 workspace."""
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -68,13 +69,43 @@ LAWS_MODULE = "lawful::laws"
 LAWFUL_CFG = "--cfg lawful"
 
 
-# The output of the tools goes to LOG unless VERBOSE; a failure shows its last lines.
-VERBOSE = False
-LOG = None
-# The combined output of the last tool run, and whether a failure is for init to diagnose instead
-# of to show.
-LAST_OUTPUT = ""
-QUIET_FAILURES = False
+class Session:
+    """What the steps of one run share: where the output of the tools goes, and what was already
+    said or found, so that it is said or computed once."""
+
+    def __init__(self):
+        # The output of the tools goes to log unless verbose; a failure shows its last lines.
+        self.verbose, self.log = False, None
+        # Whether a failure is for the caller to diagnose instead of to show.
+        self.quiet = False
+        # The hints given and the options warned of.
+        self.hinted, self.warned = set(), set()
+        # The Charon binaries whose standard library is checked, and the verdicts on drops by
+        # package and types: a run extracts a package many times.
+        self.sysroots, self.drops = set(), {}
+
+
+session = Session()
+
+
+class Failure(ValueError):
+    """A tool failed: the message, with the output of the tool for the diagnosis."""
+
+    def __init__(self, message, output=""):
+        super().__init__(message)
+        self.output = output
+
+
+@contextlib.contextmanager
+def quietly(quiet=True):
+    """Run tools whose failures the caller diagnoses and reports itself."""
+    before, session.quiet = session.quiet, quiet
+    try:
+        yield
+    finally:
+        session.quiet = before
+
+
 TAIL = 40
 TTY = sys.stderr.isatty()
 # Counts of done/total that Cargo ("Building [==>  ] 12/345"), Aeneas ("[###--] 43/55") and Lake
@@ -109,7 +140,7 @@ class Progress:
 
     def draw(self):
         percent = int(self.fraction * 100)
-        if not TTY or VERBOSE or percent == self.drawn:
+        if not TTY or session.verbose or percent == self.drawn:
             return
         self.drawn = percent
         filled = int(self.fraction * self.WIDTH)
@@ -118,14 +149,14 @@ class Progress:
         sys.stderr.flush()
 
     def clear(self):
-        if TTY and not VERBOSE:
+        if TTY and not session.verbose:
             sys.stderr.write("\r\033[K")
             sys.stderr.flush()
 
 
 def record(args, output):
-    if LOG is not None:
-        with LOG.open("a") as stream:
+    if session.log is not None:
+        with session.log.open("a") as stream:
             stream.write("$ " + " ".join(args) + "\n" + output + "\n")
 
 
@@ -136,8 +167,8 @@ def show_failure(output):
              if (piece := line.rsplit("\r", 1)[-1].rstrip()) and not BAR.search(piece)]
     lines = [line if len(line) <= 400 else line[:400] + " ..." for line in lines[-TAIL:]]
     sys.stderr.write("\n".join(lines) + "\n")
-    if LOG is not None:
-        sys.stderr.write(f"(full output in {LOG})\n")
+    if session.log is not None:
+        sys.stderr.write(f"(full output in {session.log})\n")
 
 
 def quiet_git(args, env):
@@ -164,7 +195,7 @@ def stream(directory, args, env, progress=None, span=(0.0, 1.0)):
             break
         text = chunk.decode(errors="replace")
         chunks.append(text)
-        if VERBOSE:
+        if session.verbose:
             sys.stderr.write(text)
         pieces = re.split(r"[\r\n]", pending + text)
         pending = pieces.pop()
@@ -182,31 +213,46 @@ def stream(directory, args, env, progress=None, span=(0.0, 1.0)):
     return code, output
 
 
-def run(directory, *args, capture=False, check=True, progress=None, span=(0.0, 1.0), **env):
-    """Run a tool. With capture, return its stdout. Its other output goes to LOG, or to stderr
-    with --verbose. Cargo draws its progress for us to read even though its output is a pipe."""
+def execute(directory, args, capture=False, progress=None, span=(0.0, 1.0), **env):
+    """Run a tool. Returns its exit status, what it logged (its stdout and stderr together, or with
+    capture its stderr, and its stdout if it failed) and with capture its stdout. The log goes to
+    the log file, or to stderr with --verbose, and a failure shows its last lines unless the
+    session is quiet. Cargo draws its progress for us to read even though its output is a pipe."""
     args = [str(a) for a in args]
     env = {**os.environ, "CARGO_TERM_PROGRESS_WHEN": "always",
            "CARGO_TERM_PROGRESS_WIDTH": "100", **env}
+    stdout = None
     if capture:
         result = subprocess.run(args, cwd=directory, text=True, env=quiet_git(args, env),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        code, logged = result.returncode, result.stderr + (result.stdout if result.returncode else "")
+        code, stdout = result.returncode, result.stdout
+        logged = result.stderr + (result.stdout if result.returncode else "")
         record(args, logged)
-        if VERBOSE:
+        if session.verbose:
             sys.stderr.write(logged)
     else:
         code, logged = stream(directory, args, env, progress, span)
-    global LAST_OUTPUT
-    LAST_OUTPUT = logged
-    if code and not VERBOSE and not QUIET_FAILURES:
+    if code and not session.verbose and not session.quiet:
         if progress:
             progress.clear()
         show_failure(logged)
-    if check and code:
-        raise ValueError(f"{Path(args[0]).name} {args[1] if len(args) > 1 else ''} failed "
-                         f"with exit status {code}")
-    return result.stdout if capture else code
+    return code, logged, stdout
+
+
+def run(directory, *args, capture=False, progress=None, span=(0.0, 1.0), **env):
+    """Run a tool that must succeed: a failure raises Failure with its output. With capture,
+    returns its stdout."""
+    code, logged, stdout = execute(directory, args, capture, progress, span, **env)
+    if code:
+        raise Failure(f"{Path(str(args[0])).name} {args[1] if len(args) > 1 else ''} failed "
+                      f"with exit status {code}", logged)
+    return stdout
+
+
+def attempt(directory, *args, progress=None, span=(0.0, 1.0), **env):
+    """Run a tool that may fail. Returns its exit status and its output."""
+    code, logged, _ = execute(directory, args, False, progress, span, **env)
+    return code, logged
 
 
 def fingerprint(root, paths, contents=None):
@@ -661,19 +707,22 @@ def document(root, out, cfg, chosen, verb="Laws tracked", laws_module=None):
     for p in chosen:
         enabled = tuple(f for f in package_cfg(cfg, p["name"])["features"] if f in p["features"])
         groups.setdefault(enabled, []).append(p)
-    global QUIET_FAILURES
-    failed, QUIET_FAILURES = None, bool(laws_module)
+    failed = None
     for done, (enabled, group) in enumerate(groups.items()):
-        code = run(root, "cargo", "doc", "--locked", "--lib", "--no-deps",
+        # With laws_module, a package that does not compile is ours to report (below).
+        with quietly(bool(laws_module)):
+            code, output = attempt(
+                   root, "cargo", "doc", "--locked", "--lib", "--no-deps",
                    *(["--keep-going"] if laws_module else []),
                    *[a for p in group for a in ("-p", p["name"])],
                    *(["--features", ",".join(enabled)] if enabled else []), "--target-dir", out / "cargo",
                    RUSTDOCFLAGS=rustflags("RUSTDOCFLAGS") + " -Z unstable-options --output-format json "
                    "--document-private-items --cap-lints warn", RUSTFLAGS=capped_rustflags(),
                    RUSTC_BOOTSTRAP=",".join(p["crate"] for p in group), progress=progress,
-                   span=(done / len(groups), (done + 1) / len(groups)), check=not laws_module)
-        failed = failed or (code and LAST_OUTPUT)
-    QUIET_FAILURES = False
+                   span=(done / len(groups), (done + 1) / len(groups)))
+        if code and not laws_module:
+            raise Failure(f"cargo doc failed with exit status {code}", output)
+        failed = failed or (code and output)
     progress.clear()
     missing = [p for p in chosen if not written[p["name"]].exists()]
     if missing:
@@ -981,7 +1030,6 @@ def law_includes(entry):
 
 
 # The builds of Charon whose standard library is known to hold unoptimized MIR.
-SYSROOTS = set()
 
 
 def check_sysroot(charon):
@@ -989,7 +1037,7 @@ def check_sysroot(charon):
     function as written. Without Miri, Charon falls back on rustc's library and only warns: its
     bodies are optimized, with calls such as Ordering::is_lt inlined, so the extraction is another
     one, which the models of the standard library and the proofs do not fit."""
-    if str(charon) in SYSROOTS:
+    if str(charon) in session.sysroots:
         return
     result = subprocess.run([str(charon), "print-sysroot"], capture_output=True, text=True)
     record([str(charon), "print-sysroot"], result.stderr + result.stdout)
@@ -1001,7 +1049,7 @@ def check_sysroot(charon):
                               "install the components miri and rust-src of the toolchain that "
                               f"{Path(charon).parent / 'rust-toolchain'} names")
             + f" ({result.stderr.strip().splitlines()[0][:300] if result.stderr.strip() else 'no output'})")
-    SYSROOTS.add(str(charon))
+    session.sysroots.add(str(charon))
 
 
 def tools_paths(cfg):
@@ -1054,22 +1102,22 @@ def verified_drops(root, out, cfg, package, llbc, models, entry_name=None):
     arguments = {n: crate.type_path(n) for n in drops.arguments(crate, {
         n: range(len(crate.types[n]["generics"]["types"])) for n in dropped})}
     key = package["name"], *sorted(dropped.values()), None, *sorted({*arguments.values()} - {None})
-    if key not in DROPS_FOUND:
+    if key not in session.drops:
         progress = Progress("Verifying")
 
         def translate(starts):
             path = out / "drops.llbc"
             path.unlink(missing_ok=True)
             # Charon may fail on some bodies: the drops that run them stay unverified.
-            run(extraction_root(root, out, cfg), tools_paths(cfg)[0], "cargo", "--preset=aeneas", "--dest-file", path,
+            attempt(extraction_root(root, out, cfg), tools_paths(cfg)[0], "cargo", "--preset=aeneas", "--dest-file", path,
                 "--extract-opaque-bodies", *starts, *models, "--", "--locked", "--lib", "-p", package["name"],
                 *features(cfg, package),
-                CARGO_TARGET_DIR=out / "cache/charon", RUSTFLAGS=capped_rustflags(), check=False, progress=progress)
+                CARGO_TARGET_DIR=out / "cache/charon", RUSTFLAGS=capped_rustflags(), progress=progress)
             return json.loads(path.read_bytes())["translated"] if path.exists() else None
 
-        DROPS_FOUND[key] = drops.verdicts(translate, dropped.values(), {*arguments.values()} - {None})
+        session.drops[key] = drops.verdicts(translate, dropped.values(), {*arguments.values()} - {None})
         progress.clear()
-    results, missing = DROPS_FOUND[key], drops.Unverified("it is not translated")
+    results, missing = session.drops[key], drops.Unverified("it is not translated")
     found = {n: results[path] for n, path in arguments.items() if path in results}
     found |= {n: results.get(path, missing) for n, path in dropped.items()}
     pure = {n: result for n, result in found.items() if not isinstance(result, Exception)}
@@ -1092,8 +1140,6 @@ def verified_drops(root, out, cfg, package, llbc, models, entry_name=None):
     return [option for n, path in dropped.items() if n in pure for option in ("-assume-pure-drop", path)]
 
 
-# The results of the verification of drops, by package and types: a run extracts a package many times.
-DROPS_FOUND = {}
 
 
 def extract(root, out, cfg, package, entry, derived=()):
@@ -1109,12 +1155,12 @@ def extract(root, out, cfg, package, entry, derived=()):
     (out / "aeneas.log").unlink(missing_ok=True)
     try:
         llbc = stage / f"{package['crate']}.llbc"
-        code = run(extraction_root(root, out, cfg), charon, "cargo", "--preset=aeneas", "--dest-file", llbc,
-                   *charon_options(cfg, package, entry, models, derived),
-                   CARGO_TARGET_DIR=out / "cache/charon", RUSTFLAGS=capped_rustflags(),
-                   check=False,
-                   progress=progress, span=(0.0, 0.7))
-        (out / "charon.log").write_text(LAST_OUTPUT)
+        code, output = attempt(
+            extraction_root(root, out, cfg), charon, "cargo", "--preset=aeneas", "--dest-file", llbc,
+            *charon_options(cfg, package, entry, models, derived),
+            CARGO_TARGET_DIR=out / "cache/charon", RUSTFLAGS=capped_rustflags(),
+            progress=progress, span=(0.0, 0.7))
+        (out / "charon.log").write_text(output)
         # The translation, for running Aeneas by hand on it and for init to diagnose.
         if llbc.exists():
             shutil.copyfile(llbc, kept)
@@ -1123,18 +1169,18 @@ def extract(root, out, cfg, package, entry, derived=()):
             shutil.copyfile(llbc, entry_llbc)
         if code:
             progress.clear()
-            raise ValueError(f"Charon failed on {package['name']} (exit {code})")
+            raise Failure(f"Charon failed on {package['name']} (exit {code})", output)
         progress.clear()
         warn_unmatched(cfg, kept)
         # Aeneas still writes the files when it fails to translate a body, which it replaces
         # with sorry: install them and report the failure, so that it stays visible.
         drops_file = out / "drops" / f"{entry['package']}.json"
         drops_file.unlink(missing_ok=True)
-        code = run(root, aeneas, *AENEAS, *cfg["aeneas"],
-                     *verified_drops(root, out, cfg, package, llbc, models, entry["package"]), "-dest", stage,
-                     "-subdir", f"{lib}/Gen", llbc, check=False,
-                     progress=progress, span=(0.7, 1.0))
-        (out / "aeneas.log").write_text(LAST_OUTPUT)
+        code, output = attempt(
+            root, aeneas, *AENEAS, *cfg["aeneas"],
+            *verified_drops(root, out, cfg, package, llbc, models, entry["package"]), "-dest", stage,
+            "-subdir", f"{lib}/Gen", llbc, progress=progress, span=(0.7, 1.0))
+        (out / "aeneas.log").write_text(output)
         generated = stage / lib / "Gen"
         target = out / "gen" / entry["package"]
         if target.exists():
@@ -1158,7 +1204,7 @@ def extract(root, out, cfg, package, entry, derived=()):
         shutil.rmtree(stage, ignore_errors=True)
     progress.clear()
     if code:
-        raise ValueError(f"Aeneas failed on {package['name']} (exit {code}); see {target}")
+        raise Failure(f"Aeneas failed on {package['name']} (exit {code}); see {target}", output)
     status("Extracted", entry["package"])
     return fingerprint(target, files(target))
 
@@ -1516,7 +1562,7 @@ def prove_entry(lean, entry, law, module):
         if not listed:
             for entry in entries:
                 status("Failed", f"the proofs of {entry['package']} do not build", "1;31")
-        if not VERBOSE:
+        if not session.verbose:
             show_failure(errors or output)
         hints(output)
     return not failed
@@ -2021,7 +2067,6 @@ def derive_and_extract(root, out, cfg, package, entry):
     """Extract, repairing each failure of Charon, Aeneas or Lean with a derived Charon option
     (see Diagnosis), until Lean builds the extraction. The derived options are kept in
     derived.json in the output directory for the next extraction."""
-    global QUIET_FAILURES
     path = out / "derived.json"
     key = derived_key(root, cfg)
     saved = load(path) or {}
@@ -2029,15 +2074,14 @@ def derive_and_extract(root, out, cfg, package, entry):
         saved = dict(key=key, charon={})
     options = saved["charon"].setdefault(entry["package"], [])
     cfg = package_cfg(cfg, entry["package"])
-    QUIET_FAILURES = True
-    try:
+    with quietly():
         for _ in range(ROUNDS):
             try:
                 generated = extract(root, out, cfg, package, entry, options)
                 check_lean(root, out, cfg, entry)
                 return generated
             except ValueError as error:
-                failure, output = error, LAST_OUTPUT
+                failure, output = error, getattr(error, "output", "")
             given = cfg["charon"] + implied_opaque(cfg) + options
             diagnosis = Diagnosis(out, entry, dict(cfg, charon=given))
             diagnosis.uncalled(output)
@@ -2053,7 +2097,7 @@ def derive_and_extract(root, out, cfg, package, entry):
                     status("Unrepaired", line, "1;31")
                 show_failure(output)
                 hints(output)
-                raise ValueError(f"{failure}, and no derived option repairs it")
+                raise Failure(f"{failure}, and no derived option repairs it", output)
             options += list(diagnosis.repairs)
             save(path, saved)
             for option in diagnosis.repairs:
@@ -2063,8 +2107,6 @@ def derive_and_extract(root, out, cfg, package, entry):
                        item, "1;33")
         raise ValueError(f"the extraction of {package['name']} still fails after {ROUNDS} "
                          "rounds of derived options")
-    finally:
-        QUIET_FAILURES = False
 
 
 def without_assumptions(cfg):
@@ -2516,7 +2558,7 @@ def scaffold_impls(root, out, cfg, selected):
             if parent:
                 insert_mod(parent, "lawful")
         # Lay out the templates as rustfmt does; the configuration of the workspace applies.
-        run(root, "rustfmt", "--edition", editions[file], file, check=False)
+        attempt(root, "rustfmt", "--edition", editions[file], file)
 
 
 def init(root, out, metadata, selected, artifacts, laws_module=LAWS_MODULE, models=None):
@@ -2964,7 +3006,6 @@ HINTS = [
 ]
 
 
-HINTED = set()
 
 
 def hints(output):
@@ -2974,8 +3015,8 @@ def hints(output):
         for match in re.finditer(pattern, output):
             # An advice with {0} is about what the message names.
             said = advice.format(*match.groups()) if match.groups() else advice
-            if said not in HINTED:
-                HINTED.add(said)
+            if said not in session.hinted:
+                session.hinted.add(said)
                 status("Hint", said, "1;36")
 
 
@@ -2995,7 +3036,6 @@ def shared_options(cfg, name):
 # --opaque that names nothing leaves nothing out, which is what it asks for, and the functions that
 # --inline names are gone from the translation once they are inlined.
 MATCHED = ("--include",)
-WARNED = set()
 
 
 def pattern_elements(pattern):
@@ -3060,12 +3100,12 @@ def unmatched_patterns(options, crate):
 
 
 def warn_unmatched(cfg, llbc):
-    options = [o for o in cfg["charon"] if o.startswith(MATCHED) and o not in WARNED]
+    options = [o for o in cfg["charon"] if o.startswith(MATCHED) and o not in session.warned]
     # A probe starts elsewhere than the laws that the options were written for.
     if not options or not llbc.exists() or cfg.get("probe"):
         return
     for option, near in unmatched_patterns(options, json.loads(llbc.read_bytes())["translated"]):
-        WARNED.add(option)
+        session.warned.add(option)
         status("Unmatched", f"{option} names no item of the translation"
                + (f"; did you mean {', '.join(near)}?" if near else
                   ": nothing that the extraction reaches has this path"), "1;33")
@@ -3356,7 +3396,7 @@ def probe(root, out, cfg, metadata, target, selected, part):
     try:
         derive_and_extract(root, out, dict(cfg, probe=True), package, entry)
     except (ValueError, subprocess.CalledProcessError) as error:
-        hints(LAST_OUTPUT)
+        hints(getattr(error, "output", ""))
         if shared := shared_options(cfg, package["name"]):
             status("Hint", f"{CONFIG} has no [package.{package['name']}], and the probe ran without "
                    f"options. Other packages give Charon: {', '.join(shared[:8])}. Add the table with "
@@ -3586,8 +3626,7 @@ def main():
         parser.error("--only requires --reverse")
     if args.action == "coverage" and (args.json or (args.reverse and args.public)):
         parser.error("coverage writes reports to disk and --reverse is separate from --public")
-    global VERBOSE, LOG
-    VERBOSE = args.verbose
+    session.verbose = args.verbose
     metadata = json.loads(run(Path.cwd(), "cargo", "metadata", "--locked", "--no-deps",
                               "--format-version", "1", capture=True))
     root = Path(metadata["workspace_root"])
@@ -3621,8 +3660,8 @@ def main():
     if args.action == "probe":
         with own(out).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            LOG = out / "lawful.log"
-            LOG.write_text("")
+            session.log = out / "lawful.log"
+            session.log.write_text("")
             probe(root, out, cfg, metadata, args.linters[0], args.package, (args.part or [None])[0])
         return
     artifacts = proofs_dir(root, args.artifacts)
@@ -3633,11 +3672,11 @@ def main():
         raise ValueError(f"--laws-module: not a module path: {args.laws_module!r}")
     with own(out).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        LOG = out / "lawful.log"
-        LOG.write_text("")
+        session.log = out / "lawful.log"
+        session.log.write_text("")
         if args.action == "init":
             init(root, out, metadata, args.package, artifacts, args.laws_module, args.models)
-            status("Finished", f"init (log: {LOG})")
+            status("Finished", f"init (log: {session.log})")
             return
         if args.action == "coverage":
             result = pipeline("coverage", root, out, cfg, args.package, metadata, artifacts,
@@ -3674,7 +3713,7 @@ def main():
             for key in ("extracted", "proved"):
                 good = result[key]
                 status(key.capitalize(), "yes" if good else "no", "1;32" if good else "1;33")
-        status("Finished", f"{args.action} (log: {LOG})")
+        status("Finished", f"{args.action} (log: {session.log})")
 
 
 if __name__ == "__main__":
