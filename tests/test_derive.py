@@ -1,20 +1,17 @@
 """What cargo lawful derives, on translations of Charon and rustdoc JSON written by hand."""
 
 import contextlib
-import importlib.machinery
-import importlib.util
 import json
 from pathlib import Path
 import tempfile
 import tomllib
+import sys
 import unittest
 import unittest.mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / "cargo-lawful"
-loader = importlib.machinery.SourceFileLoader("cargo_lawful_derive", str(SCRIPT))
-spec = importlib.util.spec_from_loader("cargo_lawful_derive", loader)
-lawful = importlib.util.module_from_spec(spec)
-loader.exec_module(lawful)
+sys.path.insert(0, str(SCRIPT.parent))
+import cargo_lawful as lawful  # noqa: E402
 
 
 def meta(name, **more):
@@ -192,7 +189,7 @@ class SilentTracing(unittest.TestCase):
                          'checksum = "00"\ndependencies = [\n "log",\n]\n')
                 packages.append(dict(name="tracing", source=self.REGISTRY, manifest_path=str(source / "Cargo.toml")))
             (root / "Cargo.lock").write_text(lock)
-            with unittest.mock.patch.object(lawful, "run", return_value=json.dumps(dict(packages=packages))):
+            with unittest.mock.patch.object(lawful.extraction, "run", return_value=json.dumps(dict(packages=packages))):
                 yield root, root / "target/lawful"
 
     def test_the_view_of_the_workspace(self):

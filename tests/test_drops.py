@@ -13,7 +13,7 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-import drops  # noqa: E402
+from cargo_lawful import drops  # noqa: E402
 
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "hax/tools/aeneas"
 RELEASE = CACHE / tomllib.loads((HERE / "aeneas/lawful.toml").read_text())["release"]

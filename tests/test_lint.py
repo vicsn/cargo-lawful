@@ -1,7 +1,5 @@
 """cargo lawful lint on small workspaces: one violation of each rule fails, and names it."""
 
-import importlib.machinery
-import importlib.util
 from pathlib import Path
 import subprocess
 import sys
@@ -9,10 +7,8 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "cargo-lawful"
-loader = importlib.machinery.SourceFileLoader("cargo_lawful_lint", str(SCRIPT))
-spec = importlib.util.spec_from_loader("cargo_lawful_lint", loader)
-lawful = importlib.util.module_from_spec(spec)
-loader.exec_module(lawful)
+sys.path.insert(0, str(SCRIPT.parent))
+import cargo_lawful as lawful  # noqa: E402
 
 GATE = "#[cfg(any(test, lawful))]\nmod lawful;\n"
 PRODUCTION = "pub fn f() -> u8 {\n    1\n}\n"

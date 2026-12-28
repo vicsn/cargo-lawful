@@ -2,8 +2,6 @@
 probe and the diagnostics of extraction. None of them needs Charon, Aeneas or Lean."""
 
 import contextlib
-import importlib.machinery
-import importlib.util
 import io
 import json
 from pathlib import Path
@@ -13,10 +11,8 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "cargo-lawful"
-loader = importlib.machinery.SourceFileLoader("cargo_lawful_impact", str(SCRIPT))
-spec = importlib.util.spec_from_loader("cargo_lawful_impact", loader)
-lawful = importlib.util.module_from_spec(spec)
-loader.exec_module(lawful)
+sys.path.insert(0, str(SCRIPT.parent))
+import cargo_lawful as lawful  # noqa: E402
 
 LAWS = "demo::lawful::laws"
 BASE = """\

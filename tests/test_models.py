@@ -1,7 +1,5 @@
 """The configuration of the models of dependencies in safe Rust, without the tools."""
 
-import importlib.machinery
-import importlib.util
 from pathlib import Path
 import re
 import shutil
@@ -11,10 +9,8 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "cargo-lawful"
-loader = importlib.machinery.SourceFileLoader("cargo_lawful", str(SCRIPT))
-spec = importlib.util.spec_from_loader("cargo_lawful", loader)
-lawful = importlib.util.module_from_spec(spec)
-loader.exec_module(lawful)
+sys.path.insert(0, str(SCRIPT.parent))
+import cargo_lawful as lawful  # noqa: E402
 
 
 def configure(text):
