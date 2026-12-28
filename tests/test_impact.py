@@ -88,7 +88,7 @@ FILES = {
 
 
 def row(law, rust, file, start, stop):
-    return "\t".join([law, rust.replace("::", "."), rust, file, str(start), str(stop), ""]) + "\n"
+    return "\t".join(["fn", law, rust.replace("::", "."), rust, file, str(start), str(stop), ""]) + "\n"
 
 
 class Workspace(unittest.TestCase):
@@ -119,15 +119,15 @@ class Workspace(unittest.TestCase):
 
 class Impact(Workspace):
     def traces(self):
-        """What cargo lawful coverage leaves: the law matches runs check, and binds runs a model
+        """What cargo lawful audit leaves: the law matches runs check, and binds runs a model
         that matches proves to do what check does."""
-        coverage = self.root / "target/lawful/coverage"
-        coverage.mkdir(parents=True)
+        audit = self.root / "target/lawful/audit"
+        audit.mkdir(parents=True)
         (self.root / "target/lawful/.cargo-lawful").touch()
-        (coverage / "demo.lawful.laws.tsv").write_text(
+        (audit / "demo.demo.lawful.laws.tsv").write_text(
             row("matches", f"{LAWS}::matches", "src/lawful/laws.rs", 1, 2)
             + row("matches", "demo::{demo::Store}::check", "src/lib.rs", 4, 7))
-        (coverage / "public.tsv").write_text(
+        (audit / "links.tsv").write_text(
             f"{LAWS}\tmatches\tcalls `Store::check`\n"
             f"{LAWS}\tbinds\t`Store::check` proved (`matches`); `decode` MODEL ONLY\n")
         self.write("lawful.toml", f'version = "{lawful.VERSION}"\n[[coverage.refinements]]\n'
@@ -255,31 +255,6 @@ class Unselected(unittest.TestCase):
         code, output = self.track()
         self.assertNotEqual(code, 0)
         self.assertIn("cargo doc failed with cfg(lawful) on broken", output)
-
-
-class Stamps(Workspace):
-    def test_the_generated_doc_lines_are_no_input_once_written(self):
-        out, proofs = self.root / "target/lawful", self.root / "proofs"
-        laws = ("/// States it.\n/// Link to production: calls `Store::check`.\n"
-                  "/// Depends 10% on lawful code (statement 10%, assumptions 0%, plumbing 0%) of 9 lines.\n"
-                  "pub fn holds() -> bool {\n    true\n}\n")
-        self.write("src/lawful/laws.rs", laws)
-        self.write("lawful.toml", f'version = "{lawful.VERSION}"\n')
-        before = lawful.source_inputs(self.root, out, proofs)
-        apart = lawful.source_inputs(self.root, out, proofs, generated=False)
-        for name in ("manifest.json", "extraction.json"):
-            lawful.save(out / name, dict(inputs=dict(source=before, bundle="b")))
-        # What coverage --write changes: the two lines.
-        self.write("src/lawful/laws.rs", laws.replace("calls", "runs").replace("10%", "20%"))
-        lawful.restamp(self.root, out, proofs, before, apart)
-        after = lawful.source_inputs(self.root, out, proofs)
-        self.assertNotEqual(after, before)
-        self.assertEqual(lawful.load(out / "manifest.json")["inputs"], dict(source=after, bundle="b"))
-        self.assertEqual(lawful.load(out / "extraction.json")["inputs"]["source"], after)
-        # Any other change leaves the stamps, so the extraction is stale.
-        self.write("src/lawful/laws.rs", laws.replace("true", "false"))
-        lawful.restamp(self.root, out, proofs, after, apart)
-        self.assertEqual(lawful.load(out / "manifest.json")["inputs"]["source"], after)
 
 
 class Failures(unittest.TestCase):

@@ -1,24 +1,58 @@
-# Coverage, audit and linters
+# Audit and linters
 
-## Law coverage
+## Audit
 
-After `check` or `track-laws` and `extract`, run `cargo lawful coverage`. It traces each
-tracked law through the extracted functions and counts distinct source lines per law.
-The report separates the statement, model and harness under `lawful/` from production code.
-It measures which functions a law reaches. It does not establish that the law was proved.
-Use `-p PACKAGE` to select a package. Reports and traces live under `target/lawful/coverage`.
+After `check` or `track-laws` and `extract`, run `cargo lawful audit` to export a report of the
+trusted code and assumptions each law (and each `Lawful*` trait implementation) depends on:
 
-* `--write` updates generated Rust doc comments. The two lines that it generates are no input of
-  the extraction: after it, `status` and `coverage --check` still find the extraction and the proofs
-  current. Any other change of the source asks for a new extraction.
-* `--check` rejects stale comments.
-* `--public` requires each law to reach a public API through its statement or harness.
-  A `[coverage]` table enables this by default. Rustdoc supplies the public API.
-* `--reverse` uses cargo-dylint and the toolchain in `coverage/callgraph/rust-toolchain`
-  to report which public functions can reach covered code. Trait dispatch is an upper
-  bound. Use `--only src/path/` to restrict the report to a source prefix.
+```sh
+cargo lawful audit -p my-crate                   # Markdown report on stdout
+cargo lawful audit -p my-crate -o audit.md       # write Markdown to a file
+cargo lawful audit -p my-crate --format json     # machine-readable JSON (or --json)
+cargo lawful audit -p my-crate --format pdf -o audit.pdf   # a PDF, typeset with Typst
+cargo lawful audit --law my_law                  # report one law
+cargo lawful audit -p my-crate --reverse         # the public functions that reach what the laws cover
+```
 
-All keys below are optional.
+The PDF needs [Typst](https://github.com/typst/typst) on `PATH`; its template is `audit/report.typ`,
+which reads the JSON report. In the lists of what a law reaches, a function is named by its name, a
+type as `type T`, and a trait implementation as `impl Trait for T`.
+
+The report requires a current extraction, notes whether the proofs are current, and lists what
+follows. It measures which functions a law reaches. It checks nothing and fails on nothing: a law
+without a link to production is a row of the report that says so. The traces and the links live
+under `target/lawful/audit`, where `cargo lawful impact` reads them.
+
+* **Shared trusted base:** workspace revision, `cargo-lawful` version, Charon/Aeneas `release`,
+  pinned third-party Rust `[[models]]` (and `lean-models`), and the `[lint.diff]` baseline.
+* **Per-law and crate-level trusted code:**
+  * `lawful/` files and functions reached, grouped by role (`statement`, `attacker`, `model`,
+    `harness`, `extract`, `other`), plus any `Assumed*` trait laws in the law's signature and the
+    law's [link to production](#link-to-production).
+  * Third-party Rust crate models (`[[models]]`) reached by the law, by crate, file and function.
+  * Exact Aeneas `-abstract-externals` fields actually referenced by each law, matched back to
+    `lawful.toml` and its `# Assumption` comments.
+  * Reachable `--opaque` types (assumed to have pure, non-panicking drops), tagged as explicit
+    (`lawful.toml`), auto-derived (`derived.json`), or external.
+  * Types whose `Drop` implementation `drops.py` verified (`-assume-pure-drop`), and any
+    `LazyLock` / `OnceLock` statics in the extraction.
+  * Package/part-level tooling assumptions from `lawful.toml` (`silence-tracing = true`,
+    `--inline`, `--inline-mut`, stdlib `--include`, and any unclassified options).
+
+### Link to production
+
+The report says how each law is linked to the public library functions of production, which
+rustdoc supplies. The link has these parts, each only if it applies:
+
+| Part | Meaning |
+| --- | --- |
+| `calls F` | The law runs production's `F`. |
+| `F proved (C)` | The law runs a model of `F`, and the refinement law `C` proves that production's `F` does what the model does. The law holds for production as far as the instances it runs the model on stand for production's. |
+| `M MODEL ONLY` | The law runs the model function `M`, which no law links to production. What the law says is not proved of production, whether a test compares the two or not. |
+| `no proved link (...)` | The law has neither of the first two parts, for the reason in `coverage.exceptions`. |
+
+A law with neither of the first two parts and no reason has no link: the report shows none. The
+table `[coverage]` of `lawful.toml` names the models and the reasons. All its keys are optional.
 
 ```toml
 [coverage]
@@ -44,58 +78,18 @@ reason = "why"
 ```
 
 `module` is the full path of a module of laws, and `model` that of a function. `function` is a public
-function as the report displays it, such as `<Type as Trait>::method`. A refinement must reach
-both functions. Other laws in that module reaching the model function then receive credit for the
-public function through that refinement. Coverage fails if lawful code calls a function of a model's
-file that neither the refinements nor the models list.
+function as the report displays it, such as `<Type as Trait>::method`. A refinement counts only if
+its law reaches both functions. Other laws in that module reaching the model function then receive
+credit for the public function through that refinement. A model function that neither the
+refinements nor `unlinked` name is not shown as a model: the report can not see that a file holds
+one, so a reviewer has to check that.
 
-`--write` ends the doc comment of each law with two lines:
+### Reverse
 
-```rust
-/// Link to production: `Scheme::check` proved (`check_matches_rules`); `decode` MODEL ONLY.
-/// Depends 100% on lawful code (statement 4%, assumptions 22%, plumbing 74%) of 681 lines.
-```
-
-The first says how the law reaches each public function: it `calls` it, or it runs a model that a
-refinement law `proved` to match it, or that is `MODEL ONLY`: no law links it to production,
-whether a test compares the two or not. The second
-says how much of what the law runs is lawful code, which an auditor reads. A law about a model
-depends on lawful code alone, whether the model is linked to production or not.
-
-## Audit
-
-After `check` or `track-laws` and `extract`, run `cargo lawful audit` to export a report of the
-trusted code and assumptions each law (and each `Lawful*` trait implementation) depends on:
-
-```sh
-cargo lawful audit -p my-crate                   # Markdown report on stdout
-cargo lawful audit -p my-crate -o audit.md       # write Markdown to a file
-cargo lawful audit -p my-crate --format json     # machine-readable JSON (or --json)
-cargo lawful audit -p my-crate --format pdf -o audit.pdf   # a PDF, typeset with Typst
-cargo lawful audit --law my_law                  # report one law
-```
-
-The PDF needs [Typst](https://github.com/typst/typst) on `PATH`; its template is `audit/report.typ`,
-which reads the JSON report. In the lists of what a law reaches, a function is named by its name, a
-type as `type T`, and a trait implementation as `impl Trait for T`.
-
-The report requires a current extraction, notes whether the proofs are current, and lists:
-
-* **Shared trusted base:** workspace revision, `cargo-lawful` version, Charon/Aeneas `release`,
-  pinned third-party Rust `[[models]]` (and `lean-models`), and the `[lint.diff]` baseline.
-* **Per-law and crate-level trusted code:**
-  * `lawful/` files and functions reached, grouped by role (`statement`, `attacker`, `model`,
-    `harness`, `extract`, `other`), plus any `Assumed*` trait laws in the law's signature and the
-    law's `Link to production`.
-  * Third-party Rust crate models (`[[models]]`) reached by the law, by crate, file and function.
-  * Exact Aeneas `-abstract-externals` fields actually referenced by each law, matched back to
-    `lawful.toml` and its `# Assumption` comments.
-  * Reachable `--opaque` types (assumed to have pure, non-panicking drops), tagged as explicit
-    (`lawful.toml`), auto-derived (`derived.json`), or external.
-  * Types whose `Drop` implementation `drops.py` verified (`-assume-pure-drop`), and any
-    `LazyLock` / `OnceLock` statics in the extraction.
-  * Package/part-level tooling assumptions from `lawful.toml` (`silence-tracing = true`,
-    `--inline`, `--inline-mut`, stdlib `--include`, and any unclassified options).
+`cargo lawful audit --reverse` reports instead which public functions of each package can reach
+what the laws cover. It uses cargo-dylint and the toolchain in `audit/callgraph/rust-toolchain`.
+Trait dispatch is an upper bound. Use `--only src/path/` to restrict the report to a source
+prefix.
 
 ### Limitations
 

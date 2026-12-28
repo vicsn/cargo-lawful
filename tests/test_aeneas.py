@@ -53,28 +53,27 @@ class AeneasBackend(unittest.TestCase):
             self.assertIn("Proved law parent::lawful::laws::flip_twice", result.stderr)
             self.assertIn("Proved law child::lawful::laws::toggle_flips", result.stderr)
 
-    def test_law_coverage(self):
+    def test_audit_links_the_laws_to_production(self):
         with workspace_of(FIXTURE) as root:
             for action in ("track-laws", "extract"):
                 result = lawful(root, action)
                 self.assertEqual(result.returncode, 0, result.stderr)
-            result = lawful(root, "coverage")
+            result = lawful(root, "audit")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("all 2 laws", result.stdout)
-            result = lawful(root, "coverage", "-p", "parent", "--check")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("stale doc comments", result.stdout)
-            result = lawful(root, "coverage", "-p", "parent", "--write")
+            self.assertIn("calls `<Switch as LawfulToggle>::toggle`", result.stdout)
+            self.assertIn("no proved link (flip is a function of the lawful module)", result.stdout)
+            # What impact reads: the link of each law.
+            links = (root / "target/lawful/audit/links.tsv").read_text()
+            self.assertIn("child::lawful::laws\ttoggle_flips\tcalls ", links)
+            self.assertIn("parent::lawful::laws\tflip_twice\tno proved link", links)
+            # The report of one law keeps those of the others.
+            result = lawful(root, "audit", "--law", "flip_twice")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("/// Depends ", (root / "parent/src/lawful/laws.rs").read_text())
-            self.assertNotIn("/// Depends ", (root / "child/src/lawful/laws.rs").read_text())
-            # The lines that --write generates are no input of the extraction, which is still
-            # current. Any other change of the source asks for a new one.
-            result = lawful(root, "coverage")
-            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((root / "target/lawful/audit/links.tsv").read_text(), links)
+            # A change of the source asks for a new extraction.
             with (root / "parent/src/lib.rs").open("a") as source:
                 source.write("// changed\n")
-            result = lawful(root, "coverage")
+            result = lawful(root, "audit")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("rerun track-laws", result.stderr)
 
@@ -140,7 +139,7 @@ class AeneasBackend(unittest.TestCase):
         with workspace_of(FIXTURE) as root:
             (root / "proofs").rename(root / "lean")
             config = root / "lawful.toml"
-            config.write_text(config.read_text() + 'artifacts = "lean"\n')
+            config.write_text('artifacts = "lean"\n' + config.read_text())
             subprocess.run(["git", "add", "-A"], cwd=root, check=True)
             result = lawful(root, "check", artifacts=False)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -246,7 +245,7 @@ class AeneasBackend(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Probing {impl parent::LawfulToggle for child::Switch}", result.stderr)
             self.assertIn("Extracts child::_::toggle", result.stderr)
-            for action in ("check", "coverage"):
+            for action in ("check", "audit"):
                 result = lawful(root, action)
                 self.assertEqual(result.returncode, 0, result.stderr)
             result = lawful(root, "impact", "HEAD")
@@ -255,13 +254,7 @@ class AeneasBackend(unittest.TestCase):
             reached = result.stdout.split("Reached by no law")[0]
             self.assertIn("<Switch as LawfulToggle>::toggle  child/src/lib.rs:17-19", reached)
             self.assertIn("1 law of child::lawful::laws runs it: toggle_flips", reached)
-            # The lines that coverage --write generates in the doc comments ask for no new
-            # extraction, and a later build resolves no dependency again.
-            laws = root / "child/src/lawful/laws.rs"
-            before = laws.read_text()
-            result = lawful(root, "coverage", "--write")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotEqual(laws.read_text(), before)
+            # A later build resolves no dependency again.
             result = lawful(root, "status")
             self.assertIn("Extracted yes", result.stderr)
             self.assertIn("Proved yes", result.stderr)

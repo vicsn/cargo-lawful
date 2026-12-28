@@ -11,11 +11,9 @@ import sys
 
 from .config import BUNDLE, CONFIG, config, LAWS_MODULE, LINTERS, VERSION, workspace_flags
 from .term import run, session, status
-from .store import restamp, source_inputs
 from .models import resolve, with_models
 from .steps import own, pipeline, proofs_dir
 from .initialize import init
-from .traces import coverage
 from .auditing import audit
 from .changes import impact, probe
 from .linters import lint
@@ -72,14 +70,6 @@ def arguments():
     prove.add_argument("--module", metavar="NAME",
                        help="build only the module <Lib>.NAME of the proofs, such as Holds, which is "
                        "quick and checks no law")
-    cover = commands.add_parser("coverage", parents=[common, part, law],
-                                help="trace what each law reaches, and how it is linked to production")
-    mode = cover.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="reject stale law documentation")
-    mode.add_argument("--write", action="store_true", help="refresh generated law documentation")
-    mode.add_argument("--reverse", action="store_true", help="trace public callers with Dylint")
-    cover.add_argument("--only", default="", help="source path prefix for --reverse")
-    cover.add_argument("--public", action="store_true", help="require public entrypoints")
     report = commands.add_parser("audit", parents=[common, law, as_json],
                                  help="export a report of the trusted code of each crate")
     report.add_argument("--format", choices=["md", "json", "pdf"], default="md",
@@ -87,6 +77,11 @@ def arguments():
                         "Typst and --output")
     report.add_argument("-o", "--output", type=Path,
                         help="write the report to PATH instead of stdout")
+    report.add_argument("--reverse", action="store_true",
+                        help="report instead the public functions that reach what the laws cover, "
+                        "from a call graph that Dylint writes")
+    report.add_argument("--only", default="", metavar="PREFIX",
+                        help="with --reverse: only the public functions of the files under PREFIX")
     linter = commands.add_parser("lint", parents=[common], help="run the linters")
     linter.add_argument("linters", nargs="*", choices=LINTERS, metavar="LINTER",
                         help=f"the linters to run, of {', '.join(LINTERS)}; default: all that "
@@ -115,11 +110,11 @@ def parse(argv):
     """The arguments, checked for what the parser can not say."""
     parser = arguments()
     args = parser.parse_args(argv)
-    if args.action == "coverage":
+    if args.action == "audit":
         if args.only and not args.reverse:
             parser.error("--only requires --reverse")
-        if args.reverse and args.public:
-            parser.error("--reverse is separate from --public")
+        if args.reverse and (args.law or args.json or args.output or args.format != "md"):
+            parser.error("--reverse takes neither --law nor a format or an output")
     if not re.fullmatch(r"\w+(::\w+)*", args.laws_module):
         parser.error(f"--laws-module: not a module path: {args.laws_module!r}")
     return args
@@ -179,7 +174,7 @@ def run_impact(args, ws):
         # The traces are of this source if the extraction they were taken from is current.
         current = False
         try:
-            current = pipeline("coverage", ws.root, ws.out, ws.config(args), args.package, ws.metadata,
+            current = pipeline("extracted", ws.root, ws.out, ws.config(args), args.package, ws.metadata,
                                proofs_dir(ws.root, args.artifacts), args.laws_module)["extracted"]
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
             pass
@@ -210,23 +205,9 @@ def current_extraction(action, args, ws, cfg, artifacts, parts):
     return result
 
 
-def run_coverage(args, ws):
-    """cargo lawful coverage: the reports over a current extraction. After --write the extraction is
-    still current."""
-    cfg, artifacts = ws.config(args), ws.artifacts(args)
-    with ws.locked():
-        result = current_extraction("coverage", args, ws, cfg, artifacts, args.part)
-        before = source_inputs(ws.root, ws.out, artifacts)
-        apart = source_inputs(ws.root, ws.out, artifacts, generated=False)
-        try:
-            coverage(ws.root, ws.out, cfg, ws.metadata, result["packages"], args)
-        finally:
-            if args.write:
-                restamp(ws.root, ws.out, artifacts, before, apart)
-
-
 def run_audit(args, ws):
-    """cargo lawful audit: the report of the trusted code of each crate."""
+    """cargo lawful audit: the report of the trusted code of each crate, or with --reverse of
+    the public functions that reach what the laws cover."""
     cfg, artifacts = ws.config(args), ws.artifacts(args)
     with ws.locked():
         result = current_extraction("audit", args, ws, cfg, artifacts, None)
@@ -258,7 +239,7 @@ def run_steps(args, ws):
 
 
 COMMANDS = dict(lint=run_lint, impact=run_impact, probe=run_probe, init=run_init,
-                coverage=run_coverage, audit=run_audit, **{step: run_steps for step in STEPS})
+                audit=run_audit, **{step: run_steps for step in STEPS})
 
 
 def main(argv=None):

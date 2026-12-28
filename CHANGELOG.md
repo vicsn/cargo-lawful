@@ -3,6 +3,22 @@
 What each version changed. lawful.toml names the version it is written for, so a workspace
 that moves to a new one reads the entries between the two.
 
+## 0.39.0
+
+- `cargo lawful coverage` is gone, with its gate and its doc lines. `cargo lawful audit` reports
+  how each law is linked to production, and fails on nothing: neither on a law without a link,
+  nor on an entry of `[coverage]` that no longer holds. In a workspace, replace
+  `cargo lawful coverage --check` by reading the report of `cargo lawful audit`.
+- Laws end with neither `/// Link to production: ...` nor `/// Depends P% on lawful code ...`:
+  nothing writes or checks these lines. Remove them, which asks for a new extraction.
+- `cargo lawful audit --reverse` (with `--only`) is what `coverage --reverse` was.
+- `cargo lawful impact` reads the traces and the links that `cargo lawful audit` leaves under
+  `target/lawful/audit`.
+- The audit report has no lawful lines: neither the column of its table nor the line counts of
+  each law, nor `counts` in the JSON report.
+- The scripts of `coverage/` are in `audit/` (`links.py`, `roles.py`, `reverse.py`, `callgraph/`),
+  and `#law_coverage` of the Lean checker is gone: `#law_audit` prints what it printed.
+
 ## 0.38.0
 
 - `cargo lawful audit --format pdf -o <file>` exports the report as a PDF. It needs Typst on `PATH`.

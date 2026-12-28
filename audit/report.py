@@ -5,6 +5,7 @@ Inputs:
   --input    JSON manifest written by `cargo lawful audit`
   --format   md (default), json, or pdf (needs Typst on PATH, and --output)
   --output   output file path (default: stdout)
+  --links    where to keep how each law is linked to production, for cargo lawful impact
 """
 
 import argparse
@@ -19,11 +20,11 @@ import tempfile
 
 sys.dont_write_bytecode = True
 ROOT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT_DIR / "coverage"))
+sys.path.insert(0, str(ROOT_DIR / "audit"))
 sys.path.insert(1, str(ROOT_DIR))
 from cargo_lawful.patterns import pattern_elements  # noqa: E402
-from trusted import ROLES, is_lawful, repo_path, role  # noqa: E402
-from public import Crate as PublicCrate, crate_of, frontier, link, models_run, read_policy, strip  # noqa: E402
+from roles import ROLES, is_lawful, repo_path, role  # noqa: E402
+from links import Crate as PublicCrate, crate_of, frontier, link, models_run, read_policy, strip  # noqa: E402
 
 # Charon options that assume nothing (outside of type --opaque and stdlib --include, handled apart).
 SOUND_CHARON_PREFIXES = (
@@ -280,7 +281,7 @@ def load_drops(drops_path):
 
 
 def build_public_links(manifest, all_law_traces):
-    """Compute Link to production per (module, law) using coverage/public.py's rules."""
+    """How each (module, law) is linked to production, by the rules of links.py."""
     rustdoc_paths = manifest.get("rustdoc", [])
     if not rustdoc_paths:
         return {}
@@ -469,10 +470,9 @@ def describe(rust, is_type):
 
 def reached_code(module, rec, checklist):
     """Sort the functions that an item reaches by where they are: lawful code by role and file,
-    models by crate and file, and the lines of each kind, with where the item itself is."""
+    models by crate and file, with where the item itself is."""
     lawful = collections.defaultdict(lambda: collections.defaultdict(list))
     models = collections.defaultdict(lambda: collections.defaultdict(list))
-    lines = collections.defaultdict(lambda: collections.defaultdict(set))
     item_file, item_lines = None, None
     for lean in rec["fn_order"]:
         rust, file, lo, hi, _ = rec["fns"][lean]
@@ -480,39 +480,17 @@ def reached_code(module, rec, checklist):
             item_file, item_lines = repo_path(module, file) or file, [lo, hi]
         kind, name = describe(rust, lean in rec["types"])
         function = {"rust": rust, "kind": kind, "name": name, "lo": lo, "hi": hi}
-        span = range(lo, hi + 1)
         if model_hit := parse_model_path(file):
             mcrate, mfile = model_hit
             models[mcrate][mfile].append(function)
             checklist.models[mcrate][mfile].add(rust)
-            lines["models"][f"{mcrate}/{mfile}"].update(span)
             continue
         rp = repo_path(module, file)
-        if rp is None:
-            lines["outside"][file].update(span)
-        elif is_lawful(rp):
+        if rp is not None and is_lawful(rp):
             r = role(rp)
             lawful[r][rp].append(function)
             checklist.lawful[r].add(rp)
-            lines[r][rp].update(span)
-        else:
-            lines["production"][rp].update(span)
-    return lawful, models, lines, item_file, item_lines
-
-
-def line_counts(lines):
-    """How many lines of lawful code (by role), of production and of models an item reaches."""
-    by_role = {r: sum(len(s) for s in lines[r].values()) for r in ROLES}
-    production = sum(len(s) for s in lines["production"].values())
-    lawful = sum(by_role.values())
-    total = lawful + production
-    return {
-        "lawful_lines": lawful,
-        "production_lines": production,
-        "model_crate_lines": sum(len(s) for s in lines["models"].values()),
-        "lawful_percent": round(100.0 * lawful / total, 1) if total else 0.0,
-        "by_role": by_role,
-    }
+    return lawful, models, item_file, item_lines
 
 
 def externals_used(item_name, rec, patterns, comments, checklist):
@@ -565,7 +543,7 @@ def analyze_entry(entry, context, checklist):
     laws = []
     for tr in entry["traces"]:
         for item_name, rec in parsed_traces[(entry_name, tr["kind"], tr["module"])].items():
-            lawful, models, lines, item_file, item_lines = reached_code(tr["module"], rec, checklist)
+            lawful, models, item_file, item_lines = reached_code(tr["module"], rec, checklist)
             unknown = {"source": None, "versions": {}}
             laws.append({
                 "name": item_name,
@@ -575,7 +553,6 @@ def analyze_entry(entry, context, checklist):
                 "file": item_file,
                 "lines": item_lines,
                 "link_to_production": links.get((tr["module"], item_name), "") if tr["kind"] == "law" else "",
-                "counts": line_counts(lines),
                 "assumed_traits": rec["assumed_traits"],
                 "lawful_code": {r: sorted_functions(lawful[r]) for r in ROLES if lawful[r]},
                 "model_crates": [
@@ -594,12 +571,26 @@ def analyze_entry(entry, context, checklist):
     return laws
 
 
-def analyze(manifest):
+def save_links(path, links, modules):
+    """Keep the links of the laws of modules in the TSV file at path, beside those that it holds
+    of other modules: module, law and link."""
+    kept = []
+    if path.is_file():
+        kept = [row for line in path.read_text().splitlines()
+                if len(row := line.split("\t", 2)) == 3 and row[0] not in modules]
+    rows = kept + [[module, law, text or "NONE"] for (module, law), text in links.items()]
+    path.write_text("".join("\t".join(row) + "\n" for row in sorted(rows)))
+
+
+def analyze(manifest, links_path=None):
     """Produce the structured audit report dictionary from the input manifest."""
     model_sources = model_sources_of(manifest)
     parsed_traces, law_traces = parse_traces(manifest)
+    links = build_public_links(manifest, law_traces)
+    if links_path:
+        save_links(Path(links_path), links, {module for module, _ in law_traces})
     context = (extract_toml_comments(manifest.get("config_path")), load_derived(manifest.get("derived_path")),
-               model_sources, parsed_traces, build_public_links(manifest, law_traces))
+               model_sources, parsed_traces, links)
     packages = []
     for pkg in manifest["packages"]:
         checklist = Checklist()
@@ -653,14 +644,12 @@ def render_header(report):
 
 
 def render_table(laws):
-    """One row per law: its link to production and how much it depends on."""
-    out = ["| Law | Link to production | Lawful % | Model crates | `-abstract-externals` | Opaque types |",
-           "| --- | --- | ---: | --- | ---: | ---: |"]
+    """One row per law: its link to production and what it depends on."""
+    out = ["| Law | Link to production | Model crates | `-abstract-externals` | Opaque types |",
+           "| --- | --- | --- | ---: | ---: |"]
     for law in laws:
         label = f"`{law['name']}`" + (" _(trait law)_" if law["kind"] == "trait_law" else "")
-        c = law["counts"]
-        pct = f"{c['lawful_percent']:.1f}% ({c['lawful_lines']}/{c['lawful_lines'] + c['production_lines']})"
-        out.append(f"| {label} | {law['link_to_production'] or '—'} | {pct} | "
+        out.append(f"| {label} | {law['link_to_production'] or '—'} | "
                    f"{code(m['crate'] for m in law['model_crates']) or '—'} | "
                    f"{len(law['abstract_externals'])} | {len(law['opaque_types'])} |")
     return out + [""]
@@ -709,9 +698,6 @@ def render_law(law):
     out = [f"#### `{law['name']}`{loc}", ""]
     if law["link_to_production"]:
         out.append(f"- **Link to production:** {law['link_to_production']}")
-    c = law["counts"]
-    out.append(f"- **Lines:** {c['lawful_lines']} lawful ({c['lawful_percent']:.1f}%), "
-               f"{c['production_lines']} production, {c['model_crate_lines']} model-crate")
     if law["assumed_traits"]:
         out.append("- **Assumed traits:**")
         for at in law["assumed_traits"]:
@@ -778,10 +764,11 @@ def main():
     parser.add_argument("--input", required=True, help="JSON manifest written by cargo lawful audit")
     parser.add_argument("--format", choices=["md", "json", "pdf"], default="md")
     parser.add_argument("-o", "--output", help="write report here instead of stdout")
+    parser.add_argument("--links", help="keep each law's link to production in this TSV file")
     args = parser.parse_args()
 
     manifest = json.loads(Path(args.input).read_text())
-    report = analyze(manifest)
+    report = analyze(manifest, args.links)
     if args.format == "pdf":
         if not args.output:
             parser.error("--format pdf needs --output")

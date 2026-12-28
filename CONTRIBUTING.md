@@ -20,10 +20,10 @@ from those above it in this list:
 | `derive` | The options that repair an extraction, and the assumptions that `init` derives. |
 | `scaffold` | The templates of missing lawful implementations. |
 | `steps` | The pipeline: `track-laws`, `extract`, `prove`, `check`, `status`. |
-| `initialize`, `traces`, `auditing`, `changes`, `linters` | The commands `init`, `coverage`, `audit`, `impact` and `probe`, `lint`. |
+| `initialize`, `auditing`, `changes`, `linters` | The commands `init`, `audit`, `impact` and `probe`, `lint`. |
 | `cli` | The command line: one subcommand per command. |
 
-The scripts in `coverage/`, `audit/` and `lint/` run as their own processes on the workspace. The
+The scripts in `audit/` and `lint/` run as their own processes on the workspace. The
 Lean checker is `lean/LawfulCheck`: `Check.lean` and `Prelude.lean` are trusted, the rest is
 checked.
 
@@ -46,7 +46,7 @@ python3 -m unittest discover -s tests -v
   a law), with their proofs. It needs the release that `tests/aeneas/lawful.toml` names
   (`sh install.sh <release>`) and elan, and takes several minutes.
 - `test_drops.py` needs that release too. The other files need only Cargo.
-- `lint/diff` and `coverage/callgraph` are Rust crates with tests of their own: `cargo test` in each.
+- `lint/diff` and `audit/callgraph` are Rust crates with tests of their own: `cargo test` in each.
 
 CI runs the same command (`tests/ci.sh`).
 
@@ -58,7 +58,7 @@ CI runs the same command (`tests/ci.sh`).
 | The build of Charon and Aeneas | `release` in the workspace's `lawful.toml`, and in `tests/aeneas/lawful.toml` for the tests. |
 | Lean | `lean/lean-toolchain`, which must be that of the Aeneas library below. |
 | The Lean library of Aeneas, and Mathlib | `lean/lakefile.toml` and `lean/lake-manifest.json`. It must match the release. |
-| The compiler of the call graph (`coverage --reverse`) | `coverage/callgraph/rust-toolchain`. |
+| The compiler of the call graph (`audit --reverse`) | `audit/callgraph/rust-toolchain`. |
 
 A new release of Charon and Aeneas moves the second, third and fourth together.
 

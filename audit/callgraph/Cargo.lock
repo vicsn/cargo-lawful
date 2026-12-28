@@ -75,14 +75,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "law_callgraph"
-version = "0.0.1"
-dependencies = [
- "dylint_linting",
- "serde_json",
-]
-
-[[package]]
 name = "dylint_internal"
 version = "6.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -198,6 +190,14 @@ checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
 dependencies = [
  "getrandom",
  "libc",
+]
+
+[[package]]
+name = "law_callgraph"
+version = "0.0.1"
+dependencies = [
+ "dylint_linting",
+ "serde_json",
 ]
 
 [[package]]

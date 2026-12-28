@@ -56,9 +56,9 @@ A change that touches a function under **Reached by laws** has usually broken a 
 made a law say too little. Repair those first: every law that relies on the refinement is
 unproved until it holds again.
 
-A law on a private function is linked to no public function. `cargo lawful coverage` then asks for
-an entry in `coverage.exceptions` of `lawful.toml`, with the reason why no public function reaches
-it through extracted code.
+A law on a private function is linked to no public function. Give it an entry in
+`coverage.exceptions` of `lawful.toml`, with the reason why no public function reaches it through
+extracted code: `cargo lawful audit` shows the reason as the law's link to production.
 
 ## 3. See whether it extracts
 
@@ -112,7 +112,7 @@ in the report.
 
 ```sh
 cargo lawful check
-cargo lawful coverage --check
+cargo lawful audit           # read how each law is linked to production
 cargo lawful lint            # with diff --pr <commit> on a branch that holds the pull request
 ```
 

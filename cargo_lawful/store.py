@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import re
 import shutil
 import tomllib
 
@@ -20,36 +19,9 @@ def fingerprint(root, paths, contents=None):
     return digest.hexdigest()
 
 
-# The two lines that cargo lawful coverage --write keeps at the end of a law's doc comment.
-GENERATED_DOC = re.compile(rb"^[ \t]*/// (?:(?:Link to production|Public entrypoint):"
-                           rb"|Depends \d+% on (?:trusted|formal|lawful) code).*\n?", re.M)
-
-
-def source_inputs(root, out, artifacts, generated=True):
-    """The digest of the sources that an extraction depends on. Without generated, the digest
-    leaves out the lines that coverage --write generates in the doc comments of laws."""
-    contents = {root / CONFIG: extraction_config(root)}
-    paths = sources(root, out, artifacts)
-    if not generated:
-        for path in paths:
-            if path.suffix == ".rs" and b"/// " in (data := path.read_bytes()):
-                contents[path] = GENERATED_DOC.sub(b"", data)
-    return fingerprint(root, paths, contents)
-
-
-def restamp(root, out, artifacts, before, apart):
-    """After coverage --write: the extraction and the proofs are still those of the source if
-    nothing changed but the lines that it generates (apart is the digest without them, taken
-    before). Then name the new source in what the output directory records, so that the doc
-    comments alone do not ask for a new extraction."""
-    after = source_inputs(root, out, artifacts)
-    if after == before or source_inputs(root, out, artifacts, generated=False) != apart:
-        return
-    for name in ("manifest.json", "extraction.json", "report.json"):
-        data = load(out / name)
-        if data and data.get("inputs", {}).get("source") == before:
-            data["inputs"]["source"] = after
-            save(out / name, data)
+def source_inputs(root, out, artifacts):
+    """The digest of the sources that an extraction depends on."""
+    return fingerprint(root, sources(root, out, artifacts), {root / CONFIG: extraction_config(root)})
 
 
 def extraction_config(root):

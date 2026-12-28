@@ -7,7 +7,7 @@ use syn::{ImplItem, Item, TraitItem, Type, spanned::Spanned};
 
 /// A function with a body.
 pub struct Function {
-    /// As `cargo lawful coverage` displays it: `name`, `Type::name` or `<Type as Trait>::name`.
+    /// As the report of `cargo lawful audit` displays it: `name`, `Type::name` or `<Type as Trait>::name`.
     pub name: String,
     /// Its first and last line, attributes and doc comment included.
     pub lines: (usize, usize),

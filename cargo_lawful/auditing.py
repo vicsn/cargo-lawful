@@ -1,10 +1,11 @@
-"""cargo lawful audit: the inputs of the report of audit/report.py."""
+"""cargo lawful audit: the inputs of the report of audit/report.py, and of that of
+audit/reverse.py."""
 
 import subprocess
 import sys
 import tomllib
 
-from .config import BUNDLE, CONFIG, package_cfg, VERSION
+from .config import BUNDLE, CONFIG, package_cfg, packages, VERSION
 from .term import run
 from .store import save
 from .rustdoc import public_docs, reached_libs
@@ -99,22 +100,56 @@ def revision(root):
         return None
 
 
+def reverse(root, dest, metadata, entries, traces, only):
+    """Report, for each package, the public functions that reach what its laws cover, from the
+    call graph that Dylint writes. traces holds the files of the traces of each entry."""
+    libs = packages(root, metadata, sorted({e["cargo"] for e in entries}))
+    rustdoc = public_docs(root, dest / "cargo", libs)
+    failed = False
+    for entry in entries:
+        crate = entry["crate"]
+        graph = dest / f"{crate}.json"
+        # Dylint nests a Cargo target directory per toolchain. Invalidate only this
+        # package so a cached cargo check cannot silently skip writing the graph.
+        for target in (dest / "dylint/dylint/target").glob("*"):
+            if target.is_dir():
+                run(root, "cargo", "clean", "-p", entry["cargo"], "--target-dir", target)
+        graph.unlink(missing_ok=True)
+        run(root, "cargo", "dylint", "--path", BUNDLE / "audit/callgraph", "--",
+            "-p", entry["cargo"], "--lib", LAW_CALLGRAPH_OUT=str(dest),
+            CARGO_TARGET_DIR=str(dest / "dylint"))
+        if not graph.is_file():
+            raise ValueError(f"Dylint did not write {graph}")
+        print(f"## {entry['package']}", flush=True)
+        command = [sys.executable, "-I", BUNDLE / "audit/reverse.py", "--crate", crate,
+                   "--rustdoc", rustdoc[crate], "--graph", graph, "--laws", *traces[entry["package"]],
+                   "--only", only, "--json", dest / f"reverse-{crate}.json"]
+        failed |= bool(subprocess.run(command, cwd=root).returncode)
+    if failed:
+        raise ValueError("the reverse report failed")
+
+
 def audit(root, out, cfg, metadata, result, args):
-    """Export a trusted-code audit report for the selected packages from the current extraction."""
-    entries = [e for e in result["packages"] if e["laws"] or e["impls"]]
+    """Export a trusted-code audit report for the selected packages from the current extraction,
+    or with --reverse the report of the public functions that reach what the laws cover."""
+    entries = [e for e in result["packages"] if e["laws"] or (e["impls"] and not args.reverse)]
     if not entries:
         raise ValueError("audit needs an Aeneas extraction with laws or lawful implementations")
     dest = out / "audit"
     dest.mkdir(exist_ok=True)
     lean = extraction_project(root, out, cfg, entries)
     models = {crate.replace("-", "_") for source in cfg["models"] for crate in source["crates"]}
-    by_cargo, reached = {}, set()
+    by_cargo, reached, of_laws = {}, set(), {}
     for entry in entries:
         traces, crates = entry_traces(lean, dest, entry, models, args.law)
         reached |= crates
+        of_laws[entry["package"]] = [t["path"] for t in traces if t["kind"] == "law"]
         by_cargo.setdefault(entry["cargo"], dict(
             package=entry["cargo"], crate=entry["crate"], entries=[],
         ))["entries"].append(entry_record(out, cfg, entry, traces))
+    if args.reverse:
+        reverse(root, dest, metadata, entries, of_laws, args.only)
+        return
     # The public documentation says how each law is linked to production.
     rustdoc = []
     if any(e.get("laws") for e in entries):
@@ -141,5 +176,8 @@ def audit(root, out, cfg, metadata, result, args):
         raise ValueError("--format pdf needs --output: a PDF is not written to the terminal")
     if args.output:
         command += ["--output", str(args.output)]
+    # A report of one law knows the links of that law alone.
+    if not args.law:
+        command += ["--links", str(dest / "links.tsv")]
     if subprocess.run(command, cwd=root).returncode:
         raise ValueError("audit report failed")

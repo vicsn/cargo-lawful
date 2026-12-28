@@ -4,7 +4,7 @@
 Inputs:
   --rustdoc   rustdoc JSON of the crate (the public entrypoints)
   --graph     the crate's call graph, written by the law_callgraph Dylint library
-  --laws    TSV files from #law_coverage (the extracted functions each law reaches)
+  --laws    TSV files from #law_audit (the extracted functions each law reaches)
 
 A function is covered if a law reaches it and it lies outside the lawful modules (lawful.rs
 and lawful/), so that only production code counts. For each entrypoint the report gives the covered
@@ -147,9 +147,9 @@ def main():
     for tsv in args.laws:
         for line in open(tsv):
             fields = line.rstrip("\n").split("\t")
-            if len(fields) != 7:
+            if len(fields) != 8 or fields[0] not in ("fn", "type"):
                 continue
-            law, _, rust, file, lo, hi, _ = fields
+            _, law, _, rust, file, lo, hi, _ = fields
             if file.startswith("/"):
                 continue
             file = norm(file)

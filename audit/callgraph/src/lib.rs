@@ -1,4 +1,4 @@
-//! Writes the call graph of a crate, from its MIR, for the law coverage report.
+//! Writes the call graph of a crate, from its MIR, for the reverse audit report.
 //!
 //! For every function, method, closure and coroutine body of the crate, records its span and the
 //! functions it may call or create: every function item its MIR names (calls, and functions
@@ -41,10 +41,10 @@ dylint_linting::declare_late_lint! {
     ///
     /// ### Why is this bad?
     ///
-    /// Nothing is bad: the graph feeds the law coverage report.
+    /// Nothing is bad: the graph feeds the reverse audit report.
     pub LAW_CALLGRAPH,
     Warn,
-    "writes the call graph for the law coverage report"
+    "writes the call graph for the reverse audit report"
 }
 
 /// The nodes of the graph, numbered in the order they are first seen.

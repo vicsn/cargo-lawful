@@ -24,7 +24,7 @@ from .derive import derive_and_extract, opaque_functions
 
 def production_functions(out, directory, paths, cfg):
     """The production functions of the Rust files paths of directory, by file: dicts of name (as
-    coverage displays it), start and end (lines), is_async, kind (fn, method or trait) and modules
+    the audit report displays it), start and end (lines), is_async, kind (fn, method or trait) and modules
     (the inline modules around it) and digest (of its tokens without comments). Files of lawful modules, tests and benchmarks have none."""
     found = {}
     if not paths:
@@ -73,22 +73,26 @@ def changed_lines(root, base, head):
 
 
 def read_traces(out):
-    """The traces that cargo lawful coverage left: the functions each law reaches, and how each
+    """The traces that cargo lawful audit left: the functions each law reaches, and how each
     law is linked to production."""
     rows, links = [], {}
-    for path in sorted((out / "coverage").glob("*.tsv")):
-        if path.name == "public.tsv":
+    for path in sorted((out / "audit").glob("*.tsv")):
+        if path.name == "links.tsv":
             for line in path.read_text().splitlines():
                 fields = line.split("\t", 2)
                 if len(fields) == 3:
                     links[fields[0], fields[1]] = fields[2]
             continue
-        module = path.stem.replace(".", "::")
+        found, modules = [], {}
         for line in path.read_text().splitlines():
             fields = line.split("\t")
-            if len(fields) == 7 and fields[4].isdigit() and fields[5].isdigit():
-                rows.append(dict(module=module, law=fields[0], rust=fields[2], file=fields[3],
-                                 start=int(fields[4]), stop=int(fields[5])))
+            if len(fields) == 8 and fields[0] in ("fn", "type") and fields[5].isdigit() and fields[6].isdigit():
+                _, law, lean, rust, file, start, stop, _ = fields
+                # The row of a law itself names its module; a trait law has none.
+                if lean.endswith(f".{law}"):
+                    modules[law] = lean[:-len(law) - 1].replace(".", "::")
+                found.append(dict(law=law, rust=rust, file=file, start=int(start), stop=int(stop)))
+        rows += [dict(row, module=modules[row["law"]]) for row in found if row["law"] in modules]
     return rows, links
 
 
@@ -182,11 +186,11 @@ def impact(root, out, cfg, revisions, current, as_json):
           f"in {len({r['file'] for r in report})} files"
           + (f" ({comments} more only in comments)" if comments else ""))
     if not rows:
-        print("No traces of laws: run cargo lawful check and cargo lawful coverage to learn which "
+        print("No traces of laws: run cargo lawful check and cargo lawful audit to learn which "
               "laws reach them.")
     elif not exact:
         print("The traces of laws are not of this source: functions are matched by name. Run cargo "
-              "lawful check and cargo lawful coverage for the lines.")
+              "lawful check and cargo lawful audit for the lines.")
 
     def where(r):
         return f"{r['file']}:{r['lines'][0]}-{r['lines'][1]}"

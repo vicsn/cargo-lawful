@@ -6,7 +6,7 @@ import LawfulCheck.Check
 import LawfulCheck.CheckTest
 import LawfulCheck.Contract
 import LawfulCheck.ContractTest
-import LawfulCheck.Coverage
+import LawfulCheck.Trace
 import LawfulCheck.Prelude
 import LawfulCheck.Result
 import LawfulCheck.Roster
@@ -21,11 +21,10 @@ import LawfulCheck.Slice
 - `CheckTest`: tests of `#check_laws`.
 - `Contract`: contracts, `#check_contracts` and `contract_spec%`. Checked.
 - `ContractTest`: tests of contracts.
-- `Coverage`: `#law_coverage`, which lists the extracted functions each law reaches, with
-  their source lines. It checks nothing.
 - `Prelude`: names the result monad of the pinned Aeneas build. Trusted; every extraction
   includes it.
 - `Result`: lemmas about programs that return. Checked.
+- `Trace`: what `Audit` follows the bodies of the extracted definitions with. It checks nothing.
 - `Roster`: `#lawful_roster`, which lists the implementations to prove. It checks nothing.
 - `Slice`: specs of slice `==` on bytes and on `u64`. Checked.
 -/

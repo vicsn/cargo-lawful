@@ -1,7 +1,7 @@
 # Style of lawful modules
 
 The rules that hold for every workspace: how a lawful module is laid out, how its laws, their doc
-comments and their proofs are written. `cargo lawful lint layout` and `cargo lawful coverage` check the
+comments and their proofs are written. `cargo lawful lint layout` checks the
 rules that say so; the rest are for review. A workspace adds what is its own (its shared models,
 its recipes, its examples) in a style file beside its lawful modules.
 
@@ -94,8 +94,7 @@ the same rules, which `cargo lawful lint layout` checks:
    `environment/extract` and any other lawful file), and stops at the first function defined
    anywhere else. It neither enters nor counts a function of the assumptions, the attacker
    (`laws/attacker.rs`, `laws/attacker/`) and the model (`environment/model` and a
-   model that modules share), the same roles as in the doc comments' last line
-   (below): a public function that only the model calls is part of what the model assumes, not
+   model that modules share): a public function that only the model calls is part of what the model assumes, not
    of what the law runs on production. Passing a trait implementation to a function does not
    call its methods. A
    *public library function* is a function, method or trait method that
@@ -104,11 +103,9 @@ the same rules, which `cargo lawful lint layout` checks:
    when rustdoc documents its type and its trait (or the trait is of another crate), because
    rustdoc leaves out the implementations of a type that only a public type alias names.
    `Drop::drop` never counts. A law that neither calls one nor runs a model proved to match one
-   explains why in its generated doc comment. The reason lives in `coverage.exceptions` of
-   `lawful.toml`.
-   `cargo lawful coverage` prints how each law is
-   linked to production, and fails on an unlisted law without such a link, and on a listed law that has one, no longer exists, or
-   whose doc comment gives another reason.
+   has its reason in `coverage.exceptions` of `lawful.toml`. `cargo lawful audit` reports how
+   each law is [linked to production](audit.md#link-to-production), the reason included, and
+   checks none of this: a reviewer reads the report.
 
 ## Doc comments of laws
 
@@ -117,8 +114,6 @@ A law's doc comment has the form
 ```text
 /// **Title.** Statement, in terms of the arguments, with every exception named. Why the
 /// statement matters and why it is not trivial.
-/// Link to production: ...
-/// Depends P% on lawful code (statement S%, assumptions A%, plumbing H%) of N lines.
 ```
 
 - The title is a short sentence in the present tense stating the property. Properties are not
@@ -132,33 +127,6 @@ A law's doc comment has the form
   reason (its hypothesis is satisfiable by an honest run, a weaker implementation would break it,
   or it pins down a value rather than its type). A law that cannot say this is merged into its
   neighbour or removed.
-- The last line says how much of what the law runs an auditor must read rather than Lean
-  proves about production: of the source lines of the law and of every extracted function it
-  reaches, the share in lawful modules (`lawful.rs` and `lawful/`), against production elsewhere
-  in the repository. It splits that share by the role of each file in the layout above:
-  the statement (`laws.rs` and the rest of `laws/`), the assumptions
-  (`laws/attacker.rs`, `environment/model` and a model that modules share) and plumbing
-  (`environment/harness`, `environment/extract` and any other file of the module, including a model
-  such as `environment/rules.rs`), each a share of all `N` lines. Lines of
-  Rust's core library count as neither, and the trait implementations a law is given are not
-  reached. `cargo lawful coverage --write` writes this line and `--check` fails if
-  it is stale. A law about a model depends 100% on lawful code, whether or not the model is linked to
-  production: the line before says that.
-- The line before it says how the law is linked to the public library functions of production.
-  `cargo lawful coverage` writes and checks it too. It has these parts, each only if it applies:
-
-  | Part | Meaning |
-  | --- | --- |
-  | `calls F` | The law runs production's `F`. |
-  | `F proved (C)` | The law runs a model of `F`, and the refinement law `C` proves that production's `F` does what the model does. The law holds for production as far as the instances it runs the model on stand for production's. |
-  | `M MODEL ONLY` | The law runs the model function `M`, which no law links to production. What the law says is not proved of production, whether a test compares the two or not. |
-  | `no proved link (...)` | The law has neither of the first two parts, for the reason in `coverage.exceptions`. |
-
-  The proved links come from `coverage.refinements` of `lawful.toml`, and coverage checks each
-  against the extraction. The models come from `coverage.models`, which also names
-  the helpers in the files of the models. Coverage fails if a law runs a function of such a file that
-  is in neither list. It can not see that a file which neither list names holds a model: a reviewer
-  has to check that.
 
 ## Lean
 

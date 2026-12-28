@@ -51,17 +51,6 @@
 #let location(law) = if law.file != none and law.lines != none {
   label(law.file + ":" + str(law.lines.at(0)) + "-" + str(law.lines.at(1)))
 }
-// The share of lawful lines as a bar: what an auditor reads, against what Lean proves about.
-#let share(counts) = {
-  let width = 44pt
-  let part = width * counts.lawful_percent / 100
-  box(baseline: -1pt, stack(dir: ltr,
-    rect(width: part, height: 5pt, fill: blue, radius: (left: 1pt)),
-    rect(width: width - part, height: 5pt, fill: baseline, radius: (right: 1pt)),
-  ))
-  h(4pt)
-  text(fill: ink, str(counts.lawful_percent) + "%")
-}
 #let items(entries) = entries.map(f => [#code(f.name) #label("(" + str(f.lo) + "-" + str(f.hi) + ")")]).join(", ")
 #let field(name, value) = grid(columns: (34mm, 1fr), column-gutter: 6pt, row-gutter: 0pt, label(name), value)
 #let listing(rows) = stack(spacing: 4pt, ..rows)
@@ -88,17 +77,16 @@
     #label("No laws or lawful trait implementations found.")
   ] else [
     #table(
-      columns: (1.4fr, 2.2fr, auto, auto, auto, auto),
+      columns: (1.4fr, 2.2fr, auto, auto, auto),
       stroke: none,
       inset: (x: 4pt, y: 5pt),
-      align: (left, left, left, left, right, right),
+      align: (left, left, left, right, right),
       table.hline(stroke: 1pt + rule),
-      table.header(label("Law"), label("Link to production"), label("Lawful lines"), label("Models"), label("Externals"), label("Opaque")),
+      table.header(label("Law"), label("Link to production"), label("Models"), label("Externals"), label("Opaque")),
       table.hline(stroke: 0.7pt + grid-line),
       ..pkg.laws.map(law => (
         [#name(law.name)#if law.kind == "trait_law" [ #badge("trait law", neutral, neutral-tint)]],
         if law.link_to_production != "" { marked(law.link_to_production) } else { label("none") },
-        share(law.counts),
         if law.model_crates.len() > 0 { law.model_crates.map(m => code(m.crate)).join(", ") } else { label("none") },
         str(law.abstract_externals.len()),
         str(law.opaque_types.len()),
@@ -123,7 +111,6 @@
       block(width: 100%, fill: panel, stroke: 0.8pt + border, radius: 4pt, inset: 8pt, above: 8pt, breakable: true, listing((
         [#text(size: 9pt, fill: ink, weight: "bold", law.name) #h(6pt) #location(law)],
         if law.link_to_production != "" { field("Link to production", marked(law.link_to_production)) },
-        field("Lines", [#share(law.counts) #h(6pt) #label(str(law.counts.lawful_lines) + " lawful, " + str(law.counts.production_lines) + " production, " + str(law.counts.model_crate_lines) + " in models")]),
         ..law.assumed_traits.map(t => field("Assumed trait", code(t.trait + "::" + t.trait_law))),
         ..law.lawful_code.pairs().map(((role, files)) => files.map(f => field("Lawful: " + role, [#code(f.file) #linebreak() #items(f.functions)]))).flatten(),
         ..law.model_crates.map(m => m.files.map(f => field("Model of " + m.crate, [#code(f.file) #linebreak() #items(f.functions)]))).flatten(),

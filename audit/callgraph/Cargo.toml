@@ -1,7 +1,7 @@
 [package]
 name = "law_callgraph"
 version = "0.0.1"
-description = "Write a crate's MIR call graph, for the law coverage report."
+description = "Write a crate's MIR call graph, for the reverse audit report."
 edition = "2021"
 publish = false
 

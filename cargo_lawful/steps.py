@@ -156,7 +156,8 @@ class Pipeline:
 def pipeline(action, root, out, cfg, selected, metadata, artifacts, laws_module=LAWS_MODULE,
              parts=None, law=None, module=None):
     """Run action on the selected packages: a step (track-laws, extract, prove, check, status), or
-    the selection of a report over a current extraction (coverage, audit). Returns the entries of
+    the selection of a report over a current extraction (audit, or extracted, which asks only
+    whether the extraction is current). Returns the entries of
     the packages, with whether they are extracted and proved where the action tells."""
     steps = Pipeline(root, out, cfg, selected, metadata, artifacts, laws_module)
     # extract tracks the laws again when the source changed since they were tracked.
@@ -164,9 +165,9 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, laws_module=
     manifest = steps.track() if action in ("track-laws", "check") or stale else steps.tracked()
     steps.select(manifest, parts, law)
     result = dict(packages=steps.entries)
-    if action in ("status", "coverage", "audit"):
+    if action in ("status", "extracted", "audit"):
         result["extracted"] = steps.extracted()
-        if action != "coverage":
+        if action != "extracted":
             result["proved"] = result["extracted"] and steps.proved()
         return result
     if action in ("extract", "check"):

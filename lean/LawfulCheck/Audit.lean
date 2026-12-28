@@ -1,7 +1,7 @@
 import Lean
 import Lean.Util.ForEachExpr
 import LawfulCheck.Check
-import LawfulCheck.Coverage
+import LawfulCheck.Trace
 
 /-! # Trusted dependencies of each law and lawful trait implementation
 
@@ -37,7 +37,7 @@ def isTypeDecl : Expr → Bool
 /-- Parse a doc comment into `rust\tfile\tlo\thi`, or empty fields when absent. -/
 def docLocation (env : Environment) (c : Name) : IO String := do
   let some doc ← findDocString? env c | return "\t\t0\t0"
-  return (LawCoverage.location doc).getD "\t\t0\t0"
+  return (LawTrace.location doc).getD "\t\t0\t0"
 
 /-- Extract the Rust path from a doc comment's first line (`[path]:` or `[path]`), if any. -/
 def docRustPath (env : Environment) (c : Name) : IO String := do
@@ -84,8 +84,8 @@ partial def reachBodies (env : Environment) (blocks : NameMap (Array Name)) (roo
   while h : stack.size > 0 do
     let c := stack[stack.size - 1]
     stack := stack.pop
-    let next := LawCoverage.uses env c ++
-      (if LawCoverage.isMutual c then (blocks.get? c).getD #[] else #[])
+    let next := LawTrace.uses env c ++
+      (if LawTrace.isMutual c then (blocks.get? c).getD #[] else #[])
     for d in next do
       if root.isPrefixOf d && !seen.contains d then
         seen := seen.insert d
@@ -165,11 +165,11 @@ def auditItemLines (root : Name) (blocks : NameMap (Array Name)) (label : String
   for c in reached do
     let some (.defnInfo _) := env.find? c | continue
     let some doc ← findDocString? env c | continue
-    let some loc := LawCoverage.location doc | continue
+    let some loc := LawTrace.location doc | continue
     rows := rows.push (c, loc)
     located := located.insert c
   for (c, loc) in rows do
-    let calls := " ".intercalate ((LawCoverage.direct env root located c).map toString).toList
+    let calls := " ".intercalate ((LawTrace.direct env root located c).map toString).toList
     -- Aeneas writes a tuple struct as a definition of a type: it is no function.
     let tag := if (env.find? c).any (fun info => isTypeDecl info.type) then "type" else "fn"
     lines := lines.push s!"{tag}\t{label}\t{c}\t{loc}\t{calls}"
@@ -209,7 +209,7 @@ def auditLawModule (ns : Name) : CommandElabM (Nat × Array String) := do
     | .defnInfo _ => if n.getPrefix == ns then acc.push n else acc
     | _ => acc
   let laws := laws.qsort (·.toString < ·.toString)
-  let blocks := LawCoverage.projections env root
+  let blocks := LawTrace.projections env root
   let mut lines : Array String := #[]
   for law in laws do
     let some (.defnInfo d) := env.find? law | continue
@@ -227,7 +227,7 @@ elab "#lawful_impl_audit " rootIdent:ident : command => do
   let env ← getEnv
   let names := env.constants.fold (init := #[]) fun acc n _ =>
     if root.isPrefixOf n then acc.push n else acc
-  let blocks := LawCoverage.projections env root
+  let blocks := LawTrace.projections env root
   let mut count : Nat := 0
   for inst in names.qsort (·.toString < ·.toString) do
     let some T ← liftTermElabM (LawCheck.lawfulTrait? inst) | continue

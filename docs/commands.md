@@ -26,9 +26,9 @@
   one per contract, tried with [`lawful_auto`](proving.md#automation); it adds the goals of new contracts
   to an existing `Contracts.lean`.
 * `prove` builds the proofs against the fresh extraction ([What Lean checks](trust.md#what-lean-checks)).
-* `coverage` reports [law coverage](coverage.md#law-coverage) from a current extraction.
-* `audit` exports a [trusted-code audit report](coverage.md#audit) for each selected crate from a current extraction.
-* `lint` runs the [linters](coverage.md#linters).
+* `audit` exports a [trusted-code audit report](audit.md#audit) for each selected crate from a current extraction,
+  with how each law is [linked to production](audit.md#link-to-production).
+* `lint` runs the [linters](audit.md#linters).
 * `status` reports whether the extraction and the proofs are current.
 * `check` runs `track-laws`, `extract` and `prove` in order. A package or part that does not extract,
   or whose proofs do not build, leaves the verdicts of the others: the command reports them all, then
@@ -78,10 +78,10 @@ cargo lawful impact                 # against the baseline of [lint.diff]
 
 `impact` lists every production function whose code differs. Changes of comments and formatting are
 counted and left out, as are lawful modules and tests. It reads the traces of the last
-`cargo lawful coverage`, and says for each function:
+`cargo lawful audit`, and says for each function:
 
 * **Reached by laws**: the laws that run it, and those that rely on it through a
-  [refinement](coverage.md#law-coverage). The change may have made them false, or made them say too little:
+  [refinement](audit.md#link-to-production). The change may have made them false, or made them say too little:
   prove them again, and read their statements against the new code.
 * **Reached by no law**: nothing is proved of it. It marks the `async` ones.
 * **No longer there**: a law or model that named it is out of date.
