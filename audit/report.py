@@ -17,6 +17,8 @@ import sys
 sys.dont_write_bytecode = True
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR / "coverage"))
+sys.path.insert(1, str(ROOT_DIR))
+from cargo_lawful.patterns import pattern_elements  # noqa: E402
 from trusted import ROLES, is_lawful, repo_path, role  # noqa: E402
 from public import Crate as PublicCrate, crate_of, frontier, link, models_run, read_policy, strip  # noqa: E402
 
@@ -47,20 +49,8 @@ def parse_model_path(file):
 
 def pattern_to_regex(pattern):
     """Turn a Charon/Aeneas name pattern (`_`, `*`, `{impl ...}`) into a regex on Rust paths."""
-    parts = []
-    depth, current, i = 0, "", 0
-    while i < len(pattern):
-        c = pattern[i]
-        if depth == 0 and pattern.startswith("::", i):
-            parts.append(current)
-            current, i = "", i + 2
-            continue
-        depth += (c in "{<([") - (c in "}>)]" and not pattern.endswith("->", 0, i + 1))
-        current += c
-        i += 1
-    parts.append(current)
     regex = []
-    for part in parts:
+    for part in pattern_elements(pattern):
         if part == "*":
             regex.append(".*")
             break
@@ -273,6 +263,8 @@ def llbc_info(llbc_path):
 
 
 def load_drops(drops_path):
+    """The verdicts of cargo lawful on the drops of an entry: none if the file is missing or
+    unreadable."""
     if not drops_path or not Path(drops_path).is_file():
         return {"verified": [], "kept": []}
     try:
@@ -358,242 +350,232 @@ def build_public_links(manifest, all_law_traces):
     return out
 
 
-def analyze(manifest):
-    """Produce the structured audit report dictionary from the input manifest."""
-    comments = extract_toml_comments(manifest.get("config_path"))
-    derived_data = {}
-    derived_path = manifest.get("derived_path")
-    if derived_path and Path(derived_path).is_file():
-        try:
-            derived_data = json.loads(Path(derived_path).read_text()).get("packages", {})
-        except (OSError, json.JSONDecodeError):
-            derived_data = {}
+def load_derived(path):
+    """The options that cargo lawful derived, by entry, from derived.json: none if it is missing
+    or unreadable."""
+    if not path or not Path(path).is_file():
+        return {}
+    try:
+        return json.loads(Path(path).read_text()).get("packages", {})
+    except (OSError, json.JSONDecodeError):
+        return {}
 
-    model_sources = {}
-    for src in manifest.get("models", []):
-        for crate in src.get("crates", []):
-            model_sources[crate.replace("-", "_")] = {
-                "crate": crate,
-                "source": src["source"],
-                "versions": src.get("versions", {}).get(crate, {}),
-            }
 
-    parsed_traces = {}
-    all_law_traces = {}
+def model_sources_of(manifest):
+    """Each modeled crate, by the name of its crate in Rust paths: its name, the directory of its
+    model and its versions."""
+    return {crate.replace("-", "_"): {"crate": crate, "source": src["source"],
+                                      "versions": src.get("versions", {}).get(crate, {})}
+            for src in manifest.get("models", []) for crate in src.get("crates", [])}
+
+
+def parse_traces(manifest):
+    """The traces of every entry, by (entry, kind, module), and those of the laws by (module, law)."""
+    parsed, laws = {}, {}
     for pkg in manifest["packages"]:
         for entry in pkg["entries"]:
             for tr in entry["traces"]:
                 items = parse_audit_tsv(tr["path"], tr["module"])
-                parsed_traces[(entry["entry"], tr["kind"], tr["module"])] = items
+                parsed[(entry["entry"], tr["kind"], tr["module"])] = items
                 if tr["kind"] == "law":
                     for law_name, rec in items.items():
-                        all_law_traces[(tr["module"], law_name)] = rec
+                        laws[(tr["module"], law_name)] = rec
+    return parsed, laws
 
-    links = build_public_links(manifest, all_law_traces)
 
-    packages_out = []
+def sorted_functions(files):
+    """The functions of each file, by file and by line."""
+    return [{"file": f, "functions": sorted(fns, key=lambda x: (x["lo"], x["rust"]))}
+            for f, fns in sorted(files.items())]
+
+
+class Checklist:
+    """What an auditor of one package reads once, whichever law reaches it: the lawful files, the
+    models, the abstracted externals, the opaque types, the verified drops, the lazy statics and
+    the assumptions of the options."""
+
+    def __init__(self):
+        self.lawful = collections.defaultdict(set)
+        self.models = collections.defaultdict(lambda: collections.defaultdict(set))
+        self.externals = collections.defaultdict(lambda: {"pattern": None, "comment": None, "laws": set()})
+        self.opaque, self.drops, self.lazy = {}, {}, set()
+        self.assumptions, self.seen = [], set()
+
+    def entry(self, name, assumptions, drops, lazy):
+        """Note what holds of a whole entry."""
+        for a in assumptions:
+            if (name, a["option"]) not in self.seen:
+                self.seen.add((name, a["option"]))
+                self.assumptions.append({**a, "entry": name})
+        for d in drops.get("verified", []):
+            self.drops[d["type"]] = {"type": d["type"], "dropped_params": d.get("dropped_params", []),
+                                     "entry": name}
+        self.lazy.update(lazy)
+
+    def summary(self, model_sources):
+        """The checklist as the report gives it."""
+        return {
+            "lawful_files_by_role": {r: sorted(self.lawful[r]) for r in ROLES if self.lawful[r]},
+            "model_crates": [
+                {"crate": model_sources.get(mc, {}).get("crate", mc),
+                 "source": model_sources.get(mc, {}).get("source"),
+                 "versions": model_sources.get(mc, {}).get("versions", {}),
+                 "files": {f: sorted(fns) for f, fns in sorted(fmap.items())}}
+                for mc, fmap in sorted(self.models.items())],
+            "abstract_externals": [
+                {"key": k, "pattern": v["pattern"], "comment": v["comment"], "laws": sorted(v["laws"])}
+                for k, v in sorted(self.externals.items())],
+            "opaque_types": [
+                {"rust": v["rust"], "lean": v["lean"], "source": v["source"], "laws": sorted(v["laws"])}
+                for _, v in sorted(self.opaque.items())],
+            "verified_drops": [self.drops[k] for k in sorted(self.drops)],
+            "lazy_globals": sorted(self.lazy),
+            "package_assumptions": self.assumptions,
+        }
+
+
+def reached_code(module, rec, checklist):
+    """Sort the functions that an item reaches by where they are: lawful code by role and file,
+    models by crate and file, and the lines of each kind, with where the item itself is."""
+    lawful = collections.defaultdict(lambda: collections.defaultdict(list))
+    models = collections.defaultdict(lambda: collections.defaultdict(list))
+    lines = collections.defaultdict(lambda: collections.defaultdict(set))
+    item_file, item_lines = None, None
+    for lean in rec["fn_order"]:
+        rust, file, lo, hi, _ = rec["fns"][lean]
+        if item_file is None and file:
+            item_file, item_lines = repo_path(module, file) or file, [lo, hi]
+        function, span = {"rust": rust, "lo": lo, "hi": hi}, range(lo, hi + 1)
+        if model_hit := parse_model_path(file):
+            mcrate, mfile = model_hit
+            models[mcrate][mfile].append(function)
+            checklist.models[mcrate][mfile].add(rust)
+            lines["models"][f"{mcrate}/{mfile}"].update(span)
+            continue
+        rp = repo_path(module, file)
+        if rp is None:
+            lines["outside"][file].update(span)
+        elif is_lawful(rp):
+            r = role(rp)
+            lawful[r][rp].append(function)
+            checklist.lawful[r].add(rp)
+            lines[r][rp].update(span)
+        else:
+            lines["production"][rp].update(span)
+    return lawful, models, lines, item_file, item_lines
+
+
+def line_counts(lines):
+    """How many lines of lawful code (by role), of production and of models an item reaches."""
+    by_role = {r: sum(len(s) for s in lines[r].values()) for r in ROLES}
+    production = sum(len(s) for s in lines["production"].values())
+    lawful = sum(by_role.values())
+    total = lawful + production
+    return {
+        "lawful_lines": lawful,
+        "production_lines": production,
+        "model_crate_lines": sum(len(s) for s in lines["models"].values()),
+        "lawful_percent": round(100.0 * lawful / total, 1) if total else 0.0,
+        "by_role": by_role,
+    }
+
+
+def externals_used(item_name, rec, patterns, comments, checklist):
+    """The abstracted externals that an item uses, each with the -abstract-externals pattern that
+    names it and the comment of lawful.toml on that pattern."""
+    used = []
+    for ext in rec["externals"]:
+        pat = match_external_pattern(ext["field"], ext["rust"], patterns)
+        comment = comments.get(pat) if pat else None
+        used.append({"field": ext["field"], "rust": ext["rust"] or None, "pattern": pat,
+                     "comment": comment})
+        noted = checklist.externals[pat or ext["field"]]
+        noted["pattern"] = pat
+        if comment:
+            noted["comment"] = comment
+        noted["laws"].add(item_name)
+    return used
+
+
+def opaque_types_used(item_name, rec, explicit, derived, checklist):
+    """The opaque types that an item reaches, each with what made it opaque: an option of
+    lawful.toml, a derived option, or that it is external."""
+    used = []
+    for ot in rec["opaque_types"]:
+        target = "::".join(strip(ot["rust"])) if ot["rust"] else ot["lean"]
+        if any(rx.match(target) for rx in explicit):
+            src = "explicit (lawful.toml)"
+        elif any(rx.match(target) for rx in derived):
+            src = "derived (derived.json)"
+        else:
+            src = "external"
+        found = {"rust": ot["rust"] or None, "lean": ot["lean"], "source": src}
+        used.append(found)
+        checklist.opaque.setdefault(ot["rust"] or ot["lean"], {**found, "laws": set()})["laws"].add(item_name)
+    return used
+
+
+def analyze_entry(entry, context, checklist):
+    """The report of each law and trait law of one entry (a package or a part of one)."""
+    comments, derived_data, model_sources, parsed_traces, links = context
+    entry_name = entry["entry"]
+    pkg_assumptions, explicit_opaque, abstract_externals = classify_options(entry)
+    derived_opaque = [o.split("=", 1)[1] for o in derived_data.get(entry_name, [])
+                      if o.startswith("--opaque=")]
+    explicit_re = [pattern_to_regex(p) for p in explicit_opaque]
+    derived_re = [pattern_to_regex(p) for p in derived_opaque]
+    lazy_globals, _ = llbc_info(entry.get("llbc"))
+    drops_data = load_drops(entry.get("drops"))
+    checklist.entry(entry_name, pkg_assumptions, drops_data, lazy_globals)
+    laws = []
+    for tr in entry["traces"]:
+        for item_name, rec in parsed_traces[(entry_name, tr["kind"], tr["module"])].items():
+            lawful, models, lines, item_file, item_lines = reached_code(tr["module"], rec, checklist)
+            unknown = {"source": None, "versions": {}}
+            laws.append({
+                "name": item_name,
+                "kind": tr["kind"],
+                "module": tr["module"],
+                "entry": entry_name,
+                "file": item_file,
+                "lines": item_lines,
+                "link_to_production": links.get((tr["module"], item_name), "") if tr["kind"] == "law" else "",
+                "counts": line_counts(lines),
+                "assumed_traits": rec["assumed_traits"],
+                "lawful_code": {r: sorted_functions(lawful[r]) for r in ROLES if lawful[r]},
+                "model_crates": [
+                    {"crate": model_sources.get(mcrate, {"crate": mcrate})["crate"],
+                     "source": model_sources.get(mcrate, unknown)["source"],
+                     "versions": model_sources.get(mcrate, unknown)["versions"],
+                     "files": sorted_functions(files)}
+                    for mcrate, files in sorted(models.items())],
+                "abstract_externals": externals_used(item_name, rec, abstract_externals, comments, checklist),
+                "opaque_types": opaque_types_used(item_name, rec, explicit_re, derived_re, checklist),
+                "opaque_fns_count": len(rec["opaque_fns"]),
+                "verified_drops": drops_data.get("verified", []),
+                "lazy_globals": lazy_globals,
+                "package_assumptions": pkg_assumptions,
+            })
+    return laws
+
+
+def analyze(manifest):
+    """Produce the structured audit report dictionary from the input manifest."""
+    model_sources = model_sources_of(manifest)
+    parsed_traces, law_traces = parse_traces(manifest)
+    context = (extract_toml_comments(manifest.get("config_path")), load_derived(manifest.get("derived_path")),
+               model_sources, parsed_traces, build_public_links(manifest, law_traces))
+    packages = []
     for pkg in manifest["packages"]:
-        laws_out = []
-        checklist_lawful = collections.defaultdict(set)
-        checklist_models = collections.defaultdict(lambda: collections.defaultdict(set))
-        checklist_externals = collections.defaultdict(
-            lambda: {"pattern": None, "comment": None, "laws": set()}
-        )
-        checklist_opaque = {}
-        checklist_drops = {}
-        checklist_lazy = set()
-        checklist_pkg_assumptions = []
-        seen_pkg_assumptions = set()
-
-        for entry in pkg["entries"]:
-            entry_name = entry["entry"]
-            pkg_assumptions, explicit_opaque, abstract_externals = classify_options(entry)
-            derived_opts = derived_data.get(entry_name, [])
-            derived_opaque = [o.split("=", 1)[1] for o in derived_opts if o.startswith("--opaque=")]
-            explicit_re = [pattern_to_regex(p) for p in explicit_opaque]
-            derived_re = [pattern_to_regex(p) for p in derived_opaque]
-            lazy_globals, _ = llbc_info(entry.get("llbc"))
-            drops_data = load_drops(entry.get("drops"))
-
-            for a in pkg_assumptions:
-                key = (entry_name, a["option"])
-                if key not in seen_pkg_assumptions:
-                    seen_pkg_assumptions.add(key)
-                    checklist_pkg_assumptions.append({**a, "entry": entry_name})
-            for d in drops_data.get("verified", []):
-                checklist_drops[d["type"]] = {
-                    "type": d["type"],
-                    "dropped_params": d.get("dropped_params", []),
-                    "entry": entry_name,
-                }
-            checklist_lazy.update(lazy_globals)
-
-            for tr in entry["traces"]:
-                items = parsed_traces[(entry_name, tr["kind"], tr["module"])]
-                for item_name, rec in items.items():
-                    lawful_by_role = collections.defaultdict(lambda: collections.defaultdict(list))
-                    model_by_crate = collections.defaultdict(lambda: collections.defaultdict(list))
-                    line_sets = collections.defaultdict(lambda: collections.defaultdict(set))
-                    item_file, item_lines = None, None
-
-                    for lean in rec["fn_order"]:
-                        rust, file, lo, hi, _ = rec["fns"][lean]
-                        if item_file is None and file:
-                            item_file = repo_path(tr["module"], file) or file
-                            item_lines = [lo, hi]
-                        model_hit = parse_model_path(file)
-                        if model_hit:
-                            mcrate, mfile = model_hit
-                            model_by_crate[mcrate][mfile].append({"rust": rust, "lo": lo, "hi": hi})
-                            checklist_models[mcrate][mfile].add(rust)
-                            line_sets["models"][f"{mcrate}/{mfile}"].update(range(lo, hi + 1))
-                            continue
-                        rp = repo_path(tr["module"], file)
-                        if rp is None:
-                            line_sets["outside"][file].update(range(lo, hi + 1))
-                        elif is_lawful(rp):
-                            r = role(rp)
-                            lawful_by_role[r][rp].append({"rust": rust, "lo": lo, "hi": hi})
-                            checklist_lawful[r].add(rp)
-                            line_sets[r][rp].update(range(lo, hi + 1))
-                        else:
-                            line_sets["production"][rp].update(range(lo, hi + 1))
-
-                    role_counts = {r: sum(len(s) for s in line_sets[r].values()) for r in ROLES}
-                    prod_lines = sum(len(s) for s in line_sets["production"].values())
-                    model_lines = sum(len(s) for s in line_sets["models"].values())
-                    lawful_lines = sum(role_counts.values())
-                    total_repo = lawful_lines + prod_lines
-                    lawful_pct = round(100.0 * lawful_lines / total_repo, 1) if total_repo else 0.0
-
-                    externals_used = []
-                    for ext in rec["externals"]:
-                        pat = match_external_pattern(ext["field"], ext["rust"], abstract_externals)
-                        comment = comments.get(pat) if pat else None
-                        externals_used.append({
-                            "field": ext["field"],
-                            "rust": ext["rust"] or None,
-                            "pattern": pat,
-                            "comment": comment,
-                        })
-                        ck = pat or ext["field"]
-                        checklist_externals[ck]["pattern"] = pat
-                        if comment:
-                            checklist_externals[ck]["comment"] = comment
-                        checklist_externals[ck]["laws"].add(item_name)
-
-                    opaque_types_used = []
-                    for ot in rec["opaque_types"]:
-                        target = "::".join(strip(ot["rust"])) if ot["rust"] else ot["lean"]
-                        if any(rx.match(target) for rx in explicit_re):
-                            src = "explicit (lawful.toml)"
-                        elif any(rx.match(target) for rx in derived_re):
-                            src = "derived (derived.json)"
-                        else:
-                            src = "external"
-                        opaque_types_used.append({
-                            "rust": ot["rust"] or None,
-                            "lean": ot["lean"],
-                            "source": src,
-                        })
-                        ok = ot["rust"] or ot["lean"]
-                        if ok not in checklist_opaque:
-                            checklist_opaque[ok] = {
-                                "rust": ot["rust"] or None,
-                                "lean": ot["lean"],
-                                "source": src,
-                                "laws": set(),
-                            }
-                        checklist_opaque[ok]["laws"].add(item_name)
-
-                    lawful_code = {}
-                    for r in ROLES:
-                        if lawful_by_role[r]:
-                            lawful_code[r] = [
-                                {"file": f, "functions": sorted(fns, key=lambda x: (x["lo"], x["rust"]))}
-                                for f, fns in sorted(lawful_by_role[r].items())
-                            ]
-
-                    model_crates_used = []
-                    for mcrate, files_map in sorted(model_by_crate.items()):
-                        meta = model_sources.get(mcrate, {"crate": mcrate, "source": None, "versions": {}})
-                        model_crates_used.append({
-                            "crate": meta["crate"],
-                            "source": meta["source"],
-                            "versions": meta["versions"],
-                            "files": [
-                                {"file": f, "functions": sorted(fns, key=lambda x: (x["lo"], x["rust"]))}
-                                for f, fns in sorted(files_map.items())
-                            ],
-                        })
-
-                    laws_out.append({
-                        "name": item_name,
-                        "kind": tr["kind"],
-                        "module": tr["module"],
-                        "entry": entry_name,
-                        "file": item_file,
-                        "lines": item_lines,
-                        "link_to_production": links.get((tr["module"], item_name), "") if tr["kind"] == "law" else "",
-                        "counts": {
-                            "lawful_lines": lawful_lines,
-                            "production_lines": prod_lines,
-                            "model_crate_lines": model_lines,
-                            "lawful_percent": lawful_pct,
-                            "by_role": role_counts,
-                        },
-                        "assumed_traits": rec["assumed_traits"],
-                        "lawful_code": lawful_code,
-                        "model_crates": model_crates_used,
-                        "abstract_externals": externals_used,
-                        "opaque_types": opaque_types_used,
-                        "opaque_fns_count": len(rec["opaque_fns"]),
-                        "verified_drops": drops_data.get("verified", []),
-                        "lazy_globals": lazy_globals,
-                        "package_assumptions": pkg_assumptions,
-                    })
-
-        packages_out.append({
+        checklist = Checklist()
+        laws = [law for entry in pkg["entries"] for law in analyze_entry(entry, context, checklist)]
+        packages.append({
             "package": pkg["package"],
             "crate": pkg["crate"],
             "entries": [e["entry"] for e in pkg["entries"]],
-            "summary": {
-                "laws_count": len(laws_out),
-                "lawful_files_by_role": {r: sorted(checklist_lawful[r]) for r in ROLES if checklist_lawful[r]},
-                "model_crates": [
-                    {
-                        "crate": model_sources.get(mc, {}).get("crate", mc),
-                        "source": model_sources.get(mc, {}).get("source"),
-                        "versions": model_sources.get(mc, {}).get("versions", {}),
-                        "files": {f: sorted(fns) for f, fns in sorted(fmap.items())},
-                    }
-                    for mc, fmap in sorted(checklist_models.items())
-                ],
-                "abstract_externals": [
-                    {
-                        "key": k,
-                        "pattern": v["pattern"],
-                        "comment": v["comment"],
-                        "laws": sorted(v["laws"]),
-                    }
-                    for k, v in sorted(checklist_externals.items())
-                ],
-                "opaque_types": [
-                    {
-                        "rust": v["rust"],
-                        "lean": v["lean"],
-                        "source": v["source"],
-                        "laws": sorted(v["laws"]),
-                    }
-                    for _, v in sorted(checklist_opaque.items())
-                ],
-                "verified_drops": [checklist_drops[k] for k in sorted(checklist_drops)],
-                "lazy_globals": sorted(checklist_lazy),
-                "package_assumptions": checklist_pkg_assumptions,
-            },
-            "laws": laws_out,
+            "summary": {"laws_count": len(laws), **checklist.summary(model_sources)},
+            "laws": laws,
         })
-
     return {
         "schema_version": 1,
         "metadata": {
@@ -605,20 +587,21 @@ def analyze(manifest):
             "lint_diff_baseline": manifest.get("lint_diff_baseline"),
             "models": manifest.get("models", []),
         },
-        "packages": packages_out,
+        "packages": packages,
     }
 
 
-def render_markdown(report):
-    """Render the audit report dictionary as Markdown."""
-    out = []
+def code(items):
+    """The items as inline code, separated by commas."""
+    return ", ".join(f"`{item}`" for item in items)
+
+
+def render_header(report):
+    """The title, and what every crate of the report shares: the tools and the models."""
     meta = report["metadata"]
-    pkg_names = ", ".join(p["package"] for p in report["packages"])
-    out.append(f"# Lawful Audit Report: {pkg_names}")
-    out.append("")
-    out.append("## Shared Trusted Computing Base")
-    out.append("")
-    out.append(f"- **Proved (current proofs):** {'yes' if meta['proved'] else 'no (extracted only)'}")
+    out = [f"# Lawful Audit Report: {', '.join(p['package'] for p in report['packages'])}", "",
+           "## Shared Trusted Computing Base", "",
+           f"- **Proved (current proofs):** {'yes' if meta['proved'] else 'no (extracted only)'}"]
     if meta.get("git_rev"):
         out.append(f"- **Workspace revision:** `{meta['git_rev']}`")
     out.append(f"- **cargo-lawful:** `{meta['cargo_lawful_version']}`")
@@ -630,146 +613,112 @@ def render_markdown(report):
     if meta.get("models"):
         out.append("- **Rust crate models:**")
         for m in meta["models"]:
-            crates = ", ".join(f"`{c}`" for c in m.get("crates", [])) or "(none)"
-            out.append(f"  - {m['source']}: {crates}")
-    out.append("")
+            out.append(f"  - {m['source']}: {code(m.get('crates', [])) or '(none)'}")
+    return out + [""]
 
+
+def render_table(laws):
+    """One row per law: its link to production and how much it depends on."""
+    out = ["| Law | Link to production | Lawful % | Model crates | `-abstract-externals` | Opaque types |",
+           "| --- | --- | ---: | --- | ---: | ---: |"]
+    for law in laws:
+        label = f"`{law['name']}`" + (" _(trait law)_" if law["kind"] == "trait_law" else "")
+        c = law["counts"]
+        pct = f"{c['lawful_percent']:.1f}% ({c['lawful_lines']}/{c['lawful_lines'] + c['production_lines']})"
+        out.append(f"| {label} | {law['link_to_production'] or '—'} | {pct} | "
+                   f"{code(m['crate'] for m in law['model_crates']) or '—'} | "
+                   f"{len(law['abstract_externals'])} | {len(law['opaque_types'])} |")
+    return out + [""]
+
+
+def render_checklist(s):
+    """What to audit once for the package, each kind under its heading, when there is any."""
+    sections = [
+        ("**Trusted `lawful/` files:**",
+         [f"- **{r}**: " + code(files) for r, files in s["lawful_files_by_role"].items()]),
+        ("**Third-party crate models (`[[models]]`):**",
+         [f"- `{m['crate']}`{' (' + m['source'] + ')' if m.get('source') else ''}: " + code(m["files"])
+          for m in s["model_crates"]]),
+        ("**`-abstract-externals` used by laws:**",
+         [f"- `{ext['key']}` (laws: {code(ext['laws'])})"
+          + (f" — {ext['comment']}" if ext.get("comment") else "") for ext in s["abstract_externals"]]),
+        ("**Reachable opaque types (pure-drop assumption):**",
+         [f"- `{ot['rust'] or ot['lean']}` [{ot['source']}] (laws: {code(ot['laws'])})"
+          for ot in s["opaque_types"]]),
+        ("**Verified pure drops (`drops.py` -> `-assume-pure-drop`):**",
+         [f"- `{d['type']}` ({d['entry']})" for d in s["verified_drops"]]),
+        ("**`LazyLock` / `OnceLock` statics (assumed deterministic and effect-free):**",
+         [f"- `{g}`" for g in s["lazy_globals"]]),
+        ("**Package/part-level tooling assumptions (`lawful.toml`):**",
+         [f"- `{a['option']}` ({a['entry']}): {a['assumption']}" for a in s["package_assumptions"]]),
+    ]
+    out = ["### Audit Checklist", ""]
+    for heading, items in sections:
+        if items:
+            out += [heading, *items, ""]
+    return out
+
+
+def render_functions(prefix, files):
+    """One line per file, with its functions and their lines."""
+    return [f"  - {prefix}`{f['file']}`: "
+            + ", ".join(f"`{fn['rust'].split('::')[-1]}` ({fn['lo']}-{fn['hi']})" for fn in f["functions"])
+            for f in files]
+
+
+def render_law(law):
+    """What one law depends on that no proof checks."""
+    loc = (f" (`{law['file']}:{law['lines'][0]}-{law['lines'][1]}`)"
+           if law.get("file") and law.get("lines") else "")
+    out = [f"#### `{law['name']}`{loc}", ""]
+    if law["link_to_production"]:
+        out.append(f"- **Link to production:** {law['link_to_production']}")
+    c = law["counts"]
+    out.append(f"- **Lines:** {c['lawful_lines']} lawful ({c['lawful_percent']:.1f}%), "
+               f"{c['production_lines']} production, {c['model_crate_lines']} model-crate")
+    if law["assumed_traits"]:
+        out.append("- **Assumed traits:**")
+        for at in law["assumed_traits"]:
+            at_loc = f" (`{at['file']}:{at['lo']}-{at['hi']}`)" if at.get("file") else ""
+            out.append(f"  - `{at['trait']}::{at['trait_law']}`{at_loc}")
+    if law["lawful_code"]:
+        out.append("- **Trusted `lawful/` code:**")
+        for r, files in law["lawful_code"].items():
+            out += render_functions(f"[{r}] ", files)
+    if law["model_crates"]:
+        out.append("- **Third-party crate models:**")
+        for mc in law["model_crates"]:
+            out += render_functions(f"`{mc['crate']}` / ", mc["files"])
+    if law["abstract_externals"]:
+        out.append("- **`-abstract-externals` used:**")
+        for ext in law["abstract_externals"]:
+            label = f"`{ext['pattern']}`" if ext.get("pattern") else f"`{ext['field']}`"
+            out.append(f"  - {label}" + (f" (field `{ext['field']}`)" if ext.get("pattern") else ""))
+    if law["opaque_types"]:
+        out.append("- **Reachable opaque types:**")
+        out += [f"  - `{ot['rust'] or ot['lean']}` [{ot['source']}]" for ot in law["opaque_types"]]
+    if law["package_assumptions"]:
+        out.append("- **Package/part-level assumptions:** " + code(a["option"] for a in law["package_assumptions"]))
+    return out + [""]
+
+
+def render_markdown(report):
+    """Render the audit report dictionary as Markdown."""
+    out = render_header(report)
     for pkg in report["packages"]:
-        out.append(f"## Crate `{pkg['package']}`")
-        out.append("")
+        out += [f"## Crate `{pkg['package']}`", ""]
         if not pkg["laws"]:
-            out.append("_No laws or lawful trait implementations found._")
-            out.append("")
+            out += ["_No laws or lawful trait implementations found._", ""]
             continue
-
-        out.append("| Law | Link to production | Lawful % | Model crates | `-abstract-externals` | Opaque types |")
-        out.append("| --- | --- | ---: | --- | ---: | ---: |")
+        out += render_table(pkg["laws"]) + render_checklist(pkg["summary"])
+        out += ["### Per-Law Trusted Dependencies", ""]
         for law in pkg["laws"]:
-            label = f"`{law['name']}`" + (" _(trait law)_" if law["kind"] == "trait_law" else "")
-            lnk = law["link_to_production"] or "—"
-            c = law["counts"]
-            pct = f"{c['lawful_percent']:.1f}% ({c['lawful_lines']}/{c['lawful_lines'] + c['production_lines']})"
-            mcs = ", ".join(f"`{m['crate']}`" for m in law["model_crates"]) or "—"
-            out.append(
-                f"| {label} | {lnk} | {pct} | {mcs} | {len(law['abstract_externals'])} | {len(law['opaque_types'])} |"
-            )
-        out.append("")
-
-        s = pkg["summary"]
-        out.append("### Audit Checklist")
-        out.append("")
-
-        if s["lawful_files_by_role"]:
-            out.append("**Trusted `lawful/` files:**")
-            for r, files_list in s["lawful_files_by_role"].items():
-                out.append(f"- **{r}**: " + ", ".join(f"`{f}`" for f in files_list))
-            out.append("")
-
-        if s["model_crates"]:
-            out.append("**Third-party crate models (`[[models]]`):**")
-            for m in s["model_crates"]:
-                src = f" ({m['source']})" if m.get("source") else ""
-                out.append(f"- `{m['crate']}`{src}: " + ", ".join(f"`{f}`" for f in m["files"]))
-            out.append("")
-
-        if s["abstract_externals"]:
-            out.append("**`-abstract-externals` used by laws:**")
-            for ext in s["abstract_externals"]:
-                comment = f" — {ext['comment']}" if ext.get("comment") else ""
-                laws_list = ", ".join(f"`{l}`" for l in ext["laws"])
-                out.append(f"- `{ext['key']}` (laws: {laws_list}){comment}")
-            out.append("")
-
-        if s["opaque_types"]:
-            out.append("**Reachable opaque types (pure-drop assumption):**")
-            for ot in s["opaque_types"]:
-                name = ot["rust"] or ot["lean"]
-                laws_list = ", ".join(f"`{l}`" for l in ot["laws"])
-                out.append(f"- `{name}` [{ot['source']}] (laws: {laws_list})")
-            out.append("")
-
-        if s["verified_drops"]:
-            out.append("**Verified pure drops (`drops.py` -> `-assume-pure-drop`):**")
-            for d in s["verified_drops"]:
-                out.append(f"- `{d['type']}` ({d['entry']})")
-            out.append("")
-
-        if s["lazy_globals"]:
-            out.append("**`LazyLock` / `OnceLock` statics (assumed deterministic and effect-free):**")
-            for g in s["lazy_globals"]:
-                out.append(f"- `{g}`")
-            out.append("")
-
-        if s["package_assumptions"]:
-            out.append("**Package/part-level tooling assumptions (`lawful.toml`):**")
-            for a in s["package_assumptions"]:
-                out.append(f"- `{a['option']}` ({a['entry']}): {a['assumption']}")
-            out.append("")
-
-        out.append("### Per-Law Trusted Dependencies")
-        out.append("")
-        for law in pkg["laws"]:
-            loc = (
-                f" (`{law['file']}:{law['lines'][0]}-{law['lines'][1]}`)"
-                if law.get("file") and law.get("lines") else ""
-            )
-            out.append(f"#### `{law['name']}`{loc}")
-            out.append("")
-            if law["link_to_production"]:
-                out.append(f"- **Link to production:** {law['link_to_production']}")
-            c = law["counts"]
-            out.append(
-                f"- **Lines:** {c['lawful_lines']} lawful ({c['lawful_percent']:.1f}%), "
-                f"{c['production_lines']} production, {c['model_crate_lines']} model-crate"
-            )
-
-            if law["assumed_traits"]:
-                out.append("- **Assumed traits:**")
-                for at in law["assumed_traits"]:
-                    at_loc = f" (`{at['file']}:{at['lo']}-{at['hi']}`)" if at.get("file") else ""
-                    out.append(f"  - `{at['trait']}::{at['trait_law']}`{at_loc}")
-
-            if law["lawful_code"]:
-                out.append("- **Trusted `lawful/` code:**")
-                for r, files_list in law["lawful_code"].items():
-                    for fentry in files_list:
-                        fns = ", ".join(
-                            f"`{fn['rust'].split('::')[-1]}` ({fn['lo']}-{fn['hi']})" for fn in fentry["functions"]
-                        )
-                        out.append(f"  - [{r}] `{fentry['file']}`: {fns}")
-
-            if law["model_crates"]:
-                out.append("- **Third-party crate models:**")
-                for mc in law["model_crates"]:
-                    for fentry in mc["files"]:
-                        fns = ", ".join(
-                            f"`{fn['rust'].split('::')[-1]}` ({fn['lo']}-{fn['hi']})" for fn in fentry["functions"]
-                        )
-                        out.append(f"  - `{mc['crate']}` / `{fentry['file']}`: {fns}")
-
-            if law["abstract_externals"]:
-                out.append("- **`-abstract-externals` used:**")
-                for ext in law["abstract_externals"]:
-                    label = f"`{ext['pattern']}`" if ext.get("pattern") else f"`{ext['field']}`"
-                    extra = f" (field `{ext['field']}`)" if ext.get("pattern") else ""
-                    out.append(f"  - {label}{extra}")
-
-            if law["opaque_types"]:
-                out.append("- **Reachable opaque types:**")
-                for ot in law["opaque_types"]:
-                    out.append(f"  - `{ot['rust'] or ot['lean']}` [{ot['source']}]")
-
-            if law["package_assumptions"]:
-                out.append(
-                    "- **Package/part-level assumptions:** "
-                    + ", ".join(f"`{a['option']}`" for a in law["package_assumptions"])
-                )
-            out.append("")
-
+            out += render_law(law)
     return "\n".join(out).rstrip() + "\n"
 
 
 def main():
+    """Read the manifest, and write the report in the format asked for."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, help="JSON manifest written by cargo lawful audit")
     parser.add_argument("--format", choices=["md", "json"], default="md")

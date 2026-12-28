@@ -68,6 +68,16 @@ def public_docs(root, target, libs):
     return {p["crate"]: target / "doc" / f"{p['crate']}.json" for p in libs}
 
 
+def reached_libs(root, metadata, cfg, entries, crates):
+    """The workspace libraries whose public documentation says how laws are linked to production:
+    those of entries, those of coverage.packages, and those among the crates that the laws reach,
+    so that a law which calls into another crate needs no entry in coverage.packages."""
+    names = [e["cargo"] for e in entries] + cfg.get("coverage", {}).get("packages", [])
+    workspace = {p["crate"]: p["name"] for p in packages(root, metadata, None)}
+    names.extend(workspace[c] for c in sorted(crates) if c in workspace)
+    return packages(root, metadata, sorted(set(names)))
+
+
 def document(root, out, cfg, chosen, verb="Laws tracked", laws_module=None):
     """Private rustdoc JSON of every chosen package, with cfg(lawful), in one Cargo invocation per
     set of features. Returns the packages that are documented: all of them, or with laws_module

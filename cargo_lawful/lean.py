@@ -95,3 +95,28 @@ def resolve_dependencies(lean, requires):
 def lean_name(path):
     """The Lean name Aeneas gives the Rust path."""
     return path.replace("::", ".")
+
+
+def extraction_project(root, out, cfg, entries):
+    """The Lake project of the extraction of entries alone, without proofs: what the reports over
+    an extraction read."""
+    empty = out / "empty"
+    empty.mkdir(exist_ok=True)
+    return project(root, out, cfg, [dict(e, proofs=str(empty)) for e in entries])
+
+
+def lean_report(lean, lib, module, command):
+    """Run a command of the checker's module LawfulCheck.<module> on the extraction of the library
+    lib, and return what it prints."""
+    driver = lean / f"{module}.lean"
+    driver.write_text(f"import {lib}.Gen.Funs\nimport LawfulCheck.{module}\n{command}\n")
+    return run(lean, "lake", "lean", driver.name, capture=True)
+
+
+def model_file(models, rust, file):
+    """The file of the Rust item rust as the reports name it. The path of a file of a model is
+    relative to the model crate: keep it apart from the workspace, which may also have a file of
+    that name, as /models/<crate>/<path>."""
+    crate = rust.split("::", 1)[0]
+    return f"/models/{crate}/{file}" if crate in models and not Path(file).is_absolute() else file
+
