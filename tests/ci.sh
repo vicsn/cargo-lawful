@@ -14,6 +14,7 @@ aeneas)
   # Mathlib and the Lean build need more disk than the runner leaves free.
   sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
   sh install.sh "$(release aeneas)"
+  python3 -m unittest discover -s tests -p "test_audit.py" -v
   python3 -m unittest discover -s tests -p "test_[cdilm]*.py" -v
   python3 -m unittest discover -s tests -p test_aeneas.py -v
   ;;

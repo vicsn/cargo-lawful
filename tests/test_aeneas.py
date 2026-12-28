@@ -78,6 +78,33 @@ class AeneasBackend(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("rerun track-laws", result.stderr)
 
+    def test_audit(self):
+        with workspace_of(FIXTURE) as root:
+            result = lawful(root, "check")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out_md = root.parent / "audit.md"
+            result = lawful(root, "audit", "-p", "child", "-o", str(out_md))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            md = out_md.read_text()
+            self.assertIn("# Lawful Audit Report: child", md)
+            self.assertIn("**Proved (current proofs):** yes", md)
+            self.assertIn("toggle_flips", md)
+            self.assertIn("child/src/lawful/laws.rs", md)
+            result = lawful(root, "audit", "-p", "child", "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = json.loads(result.stdout)
+            self.assertEqual(data["schema_version"], 1)
+            self.assertTrue(data["metadata"]["proved"])
+            [pkg] = data["packages"]
+            self.assertEqual(pkg["package"], "child")
+            names = {l["name"] for l in pkg["laws"]}
+            self.assertIn("toggle_flips", names)
+            self.assertTrue(any(l["kind"] == "trait_law" for l in pkg["laws"]))
+            # --part is not supported on audit.
+            bad = lawful(root, "audit", "--part", "foo")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn("--part does not apply to audit", bad.stderr)
+
     def test_discovers_the_implementation_and_the_laws(self):
         with workspace_of(FIXTURE) as root:
             result = lawful(root, "track-laws", "--json")

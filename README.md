@@ -106,6 +106,7 @@ fails the command. `Check.lean` states all this precisely.
   to an existing `Contracts.lean`.
 * `prove` builds the proofs against the fresh extraction ([What Lean checks](#what-lean-checks)).
 * `coverage` reports [law coverage](#law-coverage) from a current extraction.
+* `audit` exports a [trusted-code audit report](#audit) for each selected crate from a current extraction.
 * `lint` runs the [linters](#linters).
 * `status` reports whether the extraction and the proofs are current.
 * `check` runs `track-laws`, `extract` and `prove` in order. A package or part that does not extract,
@@ -264,6 +265,49 @@ whether a test compares the two or not. The second
 says how much of what the law runs is lawful code, which an auditor reads. A law about a model
 depends on lawful code alone, whether the model is linked to production or not.
 
+## Audit
+
+After `check` or `track-laws` and `extract`, run `cargo lawful audit` to export a report of the
+trusted code and assumptions each law (and each `Lawful*` trait implementation) depends on:
+
+```sh
+cargo lawful audit -p my-crate                   # Markdown report on stdout
+cargo lawful audit -p my-crate -o audit.md       # write Markdown to a file
+cargo lawful audit -p my-crate --format json     # machine-readable JSON (or --json)
+cargo lawful audit --law my_law                  # report one law
+```
+
+The report requires a current extraction, notes whether the proofs are current, and lists:
+
+* **Shared trusted base:** workspace revision, `cargo-lawful` version, Charon/Aeneas `release`,
+  pinned third-party Rust `[[models]]` (and `lean-models`), and the `[lint.diff]` baseline.
+* **Per-law and crate-level trusted code:**
+  * `lawful/` files and functions reached, grouped by role (`statement`, `attacker`, `model`,
+    `harness`, `extract`, `other`), plus any `Assumed*` trait laws in the law's signature and the
+    law's `Link to production`.
+  * Third-party Rust crate models (`[[models]]`) reached by the law, by crate, file and function.
+  * Exact Aeneas `-abstract-externals` fields actually referenced by each law, matched back to
+    `lawful.toml` and its `# Assumption` comments.
+  * Reachable `--opaque` types (assumed to have pure, non-panicking drops), tagged as explicit
+    (`lawful.toml`), auto-derived (`derived.json`), or external.
+  * Types whose `Drop` implementation `drops.py` verified (`-assume-pure-drop`), and any
+    `LazyLock` / `OnceLock` statics in the extraction.
+  * Package/part-level tooling assumptions from `lawful.toml` (`silence-tracing = true`,
+    `--inline`, `--inline-mut`, stdlib `--include`, and any unclassified options).
+
+### Limitations
+
+* **Production `cfg(lawful)` and `silence-tracing` call sites:** `audit` reports
+  `silence-tracing = true` at the package level, and does not scan production files for
+  `#[cfg(lawful)]` / `#[cfg(not(lawful))]` branches or individual `tracing::` macro call sites.
+* **Package granularity:** `audit` reports whole packages (covering all parts of a package) or a
+  single `--law`; `--part` is not supported.
+* **Lean standard library:** Aeneas's `Aeneas.Std` Lean models are treated as part of the shared
+  pinned trusted base rather than enumerated per law.
+* **Inlined and stdlib-specialized functions:** Charon `--inline`, `--inline-mut` and stdlib
+  `--include` options erase or replace call sites before Lean sees them, so they are reported at
+  the package/part level rather than narrowed per law via a pre-inlining MIR call graph.
+
 ## Linters
 
 `cargo lawful lint` checks the source, without an extraction or proofs. Name linters to run only those:
@@ -302,7 +346,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.35.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.36.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",

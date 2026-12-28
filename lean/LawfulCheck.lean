@@ -1,3 +1,5 @@
+import LawfulCheck.Audit
+import LawfulCheck.AuditTest
 import LawfulCheck.Auto
 import LawfulCheck.AutoTest
 import LawfulCheck.Check

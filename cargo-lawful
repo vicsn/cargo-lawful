@@ -27,7 +27,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.35.0"
+VERSION = "0.36.0"
 KEYS = {"version", "release", "charon", "aeneas", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -1040,7 +1040,7 @@ def charon_options(cfg, package, entry, models, derived):
             *derived, "--", "--locked", "--lib", "-p", package["name"], *features(cfg, package)]
 
 
-def verified_drops(root, out, cfg, package, llbc, models):
+def verified_drops(root, out, cfg, package, llbc, models, entry_name=None):
     """The options that make Aeneas translate the drops of some types as nothing: the types of llbc
     whose implementation of Drop drops.py verifies, on a translation of these implementations with
     the bodies of everything that they call."""
@@ -1078,12 +1078,17 @@ def verified_drops(root, out, cfg, package, llbc, models):
     while unsafe := drops.unsafe_instances(crate, pure, known):
         del pure[number := min(unsafe)]
         found[number] = drops.Unverified("the crate uses it with a type whose drop may have an effect")
+    verified_list, kept_list = [], []
     for number, path in sorted(dropped.items(), key=lambda item: item[1]):
         if number in pure:
             status("Verified", f"the drop of {path} has no effect")
+            verified_list.append(dict(type=path, dropped_params=sorted(pure[number])))
         else:
             # Aeneas translates the code of the drop, or rejects it.
             status("Kept", f"the drop of {path}, which may have an effect: {found[number]}")
+            kept_list.append(dict(type=path, reason=str(found[number])))
+    if entry_name is not None:
+        save(out / "drops" / f"{entry_name}.json", dict(verified=verified_list, kept=kept_list))
     return [option for n, path in dropped.items() if n in pure for option in ("-assume-pure-drop", path)]
 
 
@@ -1113,6 +1118,9 @@ def extract(root, out, cfg, package, entry, derived=()):
         # The translation, for running Aeneas by hand on it and for init to diagnose.
         if llbc.exists():
             shutil.copyfile(llbc, kept)
+            entry_llbc = out / "llbc" / f"{entry['package']}.llbc"
+            entry_llbc.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(llbc, entry_llbc)
         if code:
             progress.clear()
             raise ValueError(f"Charon failed on {package['name']} (exit {code})")
@@ -1120,8 +1128,10 @@ def extract(root, out, cfg, package, entry, derived=()):
         warn_unmatched(cfg, kept)
         # Aeneas still writes the files when it fails to translate a body, which it replaces
         # with sorry: install them and report the failure, so that it stays visible.
+        drops_file = out / "drops" / f"{entry['package']}.json"
+        drops_file.unlink(missing_ok=True)
         code = run(root, aeneas, *AENEAS, *cfg["aeneas"],
-                     *verified_drops(root, out, cfg, package, llbc, models), "-dest", stage,
+                     *verified_drops(root, out, cfg, package, llbc, models, entry["package"]), "-dest", stage,
                      "-subdir", f"{lib}/Gen", llbc, check=False,
                      progress=progress, span=(0.7, 1.0))
         (out / "aeneas.log").write_text(LAST_OUTPUT)
@@ -2612,7 +2622,7 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, laws_module=
                                      for e in entries})
 
     result = dict(packages=entries)
-    if action in ("status", "coverage"):
+    if action in ("status", "coverage", "audit"):
         receipt, report = load(receipt_path) or {}, load(report_path) or {}
         current = state()
         result["extracted"] = all(receipt.get("inputs") == inputs
@@ -2774,6 +2784,151 @@ def coverage(root, out, cfg, metadata, entries, args):
                "--only", args.only, "--json", dest / f"report-{crate}.json")
     if failures:
         raise ValueError("reverse coverage failed")
+
+
+def audit(root, out, cfg, metadata, result, args):
+    """Export a trusted-code audit report for the selected packages from the current extraction."""
+    entries = [e for e in result["packages"] if e["laws"] or e["impls"]]
+    if not entries:
+        raise ValueError("audit needs an Aeneas extraction with laws or lawful implementations")
+    dest = out / "audit"
+    dest.mkdir(exist_ok=True)
+    empty = out / "empty"
+    empty.mkdir(exist_ok=True)
+    lean = project(root, out, cfg, [dict(e, proofs=str(empty)) for e in entries])
+    models = {crate.replace("-", "_") for source in cfg["models"] for crate in source["crates"]}
+    lock = tomllib.loads((root / "Cargo.lock").read_text()) if (root / "Cargo.lock").is_file() else {}
+    locked_all = {}
+    for p in lock.get("package", []):
+        locked_all.setdefault(p["name"], []).append(p["version"])
+
+    def rewrite_model_rows(data, filter_law=None):
+        kept = []
+        for line in data.splitlines():
+            fields = line.split("\t")
+            if not fields or fields[0] not in ("fn", "assumed_trait", "external", "opaque_type", "opaque_fn"):
+                continue
+            if filter_law and fields[1] != filter_law:
+                continue
+            if fields[0] == "fn" and len(fields) == 8:
+                crate = fields[3].split("::", 1)[0]
+                if crate in models and not Path(fields[4]).is_absolute():
+                    fields[4] = f"/models/{crate}/{fields[4]}"
+            kept.append("\t".join(fields) + "\n")
+        return "".join(kept)
+
+    by_cargo = {}
+    reached_crates = set()
+    for entry in entries:
+        traces = []
+        for module in entry.get("laws", []):
+            name = module["module"]
+            ns = lean_name(name)
+            driver = lean / "Audit.lean"
+            driver.write_text(f"import {entry['lib']}.Gen.Funs\nimport LawfulCheck.Audit\n"
+                              f"#law_audit {ns}\n")
+            data = run(lean, "lake", "lean", driver.name, capture=True)
+            law_filter = None
+            if args.law:
+                law_filter = args.law.rsplit("::", 1)[-1]
+                if law_filter not in module["laws"]:
+                    continue
+            tsv_path = dest / f"{entry['package']}.{ns}.tsv"
+            rewritten = rewrite_model_rows(data, law_filter)
+            tsv_path.write_text(rewritten)
+            for row in rewritten.splitlines():
+                parts = row.split("\t")
+                if parts[0] == "fn" and len(parts) == 8:
+                    reached_crates.add(parts[3].split("::", 1)[0])
+            traces.append(dict(kind="law", module=name, path=str(tsv_path)))
+        if entry.get("impls") and not args.law:
+            driver = lean / "Audit.lean"
+            driver.write_text(f"import {entry['lib']}.Gen.Funs\nimport LawfulCheck.Audit\n"
+                              f"#lawful_impl_audit {entry['crate']}\n")
+            data = run(lean, "lake", "lean", driver.name, capture=True)
+            tsv_path = dest / f"{entry['package']}.impls.tsv"
+            tsv_path.write_text(rewrite_model_rows(data))
+            traces.append(dict(kind="trait_law", module=entry["crate"], path=str(tsv_path)))
+
+        pcfg = package_cfg(cfg, entry["package"])
+        llbc_path = out / "llbc" / f"{entry['package']}.llbc"
+        if not llbc_path.is_file():
+            llbc_path = out / f"{entry['crate']}.llbc"
+        drops_path = out / "drops" / f"{entry['package']}.json"
+        part = entry["package"].partition(".")[2] or None
+        pkg_bucket = by_cargo.setdefault(entry["cargo"], dict(
+            package=entry["cargo"], crate=entry["crate"], entries=[]))
+        pkg_bucket["entries"].append(dict(
+            entry=entry["package"],
+            part=part,
+            lib=entry["lib"],
+            charon=pcfg["charon"],
+            aeneas=pcfg["aeneas"],
+            silence_tracing=pcfg["silence"],
+            llbc=str(llbc_path) if llbc_path.is_file() else None,
+            drops=str(drops_path) if drops_path.is_file() else None,
+            traces=traces,
+        ))
+
+    # Build rustdoc JSON for Link to production when laws are present.
+    rustdoc_paths = []
+    if any(e.get("laws") for e in entries):
+        names = [e["cargo"] for e in entries]
+        names.extend(cfg.get("coverage", {}).get("packages", []))
+        workspace = {p["crate"]: p["name"] for p in packages(root, metadata, None)}
+        names.extend(workspace[c] for c in sorted(reached_crates) if c in workspace)
+        libs = packages(root, metadata, sorted(set(names)))
+        docs = dest / "cargo"
+        run(root, "cargo", "doc", "--locked", "--lib", "--no-deps", "--target-dir", docs,
+            *(arg for p in libs for arg in ("-p", p["name"])),
+            RUSTDOCFLAGS=os.environ.get("RUSTDOCFLAGS", "") +
+            " -Z unstable-options --output-format json --cap-lints warn",
+            RUSTC_BOOTSTRAP=",".join(p["crate"] for p in libs))
+        rustdoc_paths = [str(docs / "doc" / f"{p['crate']}.json") for p in libs]
+
+    git_rev = None
+    try:
+        git_rev = run(root, "git", "rev-parse", "HEAD", capture=True).strip()
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        pass
+
+    models_meta = []
+    for source in cfg["models"]:
+        versions = {}
+        base = models_root(root, source)
+        for crate in source["crates"]:
+            req = None
+            manifest_file = base / crate / "Cargo.toml"
+            if manifest_file.is_file():
+                req = tomllib.loads(manifest_file.read_text()).get("package", {}).get(
+                    "metadata", {}).get("model", {}).get("versions")
+            versions[crate] = dict(locked=locked_all.get(crate, []), requirement=req)
+        models_meta.append(dict(source=describe_models(source), crates=list(source["crates"]),
+                                versions=versions))
+
+    manifest_data = dict(
+        workspace_root=str(root),
+        git_rev=git_rev,
+        cargo_lawful_version=VERSION,
+        release=cfg["release"],
+        proved=bool(result.get("proved")),
+        lean_models=cfg.get("lean-models"),
+        lint_diff_baseline=cfg.get("lint", {}).get("diff", {}).get("baseline"),
+        models=models_meta,
+        config_path=str(root / CONFIG) if (root / CONFIG).is_file() else None,
+        derived_path=str(out / "derived.json") if (out / "derived.json").is_file() else None,
+        rustdoc=rustdoc_paths,
+        packages=list(by_cargo.values()),
+    )
+    input_path = dest / "input.json"
+    save(input_path, manifest_data)
+    fmt = "json" if args.json else args.format
+    cmd = [sys.executable, "-I", BUNDLE / "audit/report.py", "--input", str(input_path), "--format", fmt]
+    if args.output:
+        cmd += ["--output", str(args.output)]
+    res = subprocess.run(cmd, cwd=root)
+    if res.returncode:
+        raise ValueError("audit report failed")
 
 
 # Hints for the failures that no derived option repairs: what has worked on them.
@@ -3356,7 +3511,7 @@ def main():
     parser = argparse.ArgumentParser(prog="cargo lawful", description=__doc__)
     parser.add_argument("--version", action="version", version=f"cargo lawful {VERSION}")
     parser.add_argument("action", choices=["init", "track-laws", "status", "extract", "prove",
-                                           "check", "coverage", "lint", "impact", "probe"])
+                                           "check", "coverage", "audit", "lint", "impact", "probe"])
     parser.add_argument("linters", nargs="*", metavar="ARG",
                         help=f"with lint: the linters to run, of {', '.join(LINTERS)}; default: all "
                         "that lawful.toml configures. With impact: BASE or BASE..HEAD, the revisions "
@@ -3394,6 +3549,11 @@ def main():
     mode.add_argument("--reverse", action="store_true", help="trace public callers with Dylint")
     group.add_argument("--only", default="", help="source path prefix for --reverse")
     group.add_argument("--public", action="store_true", help="require public entrypoints")
+    group = parser.add_argument_group("audit")
+    group.add_argument("--format", choices=["md", "json"], default="md",
+                       help="audit report format: md (default) or json")
+    group.add_argument("-o", "--output", type=Path,
+                       help="write the audit report to PATH instead of stdout")
     group = parser.add_argument_group("lint")
     group.add_argument("--report", action="store_true",
                        help="print every difference from the baseline, exempt or not, and succeed")
@@ -3418,6 +3578,10 @@ def main():
         parser.error("--module requires the prove command")
     if (args.part or args.law) and args.action in ("init", "track-laws", "lint", "impact"):
         parser.error(f"--part and --law do not apply to {args.action}")
+    if args.part and args.action == "audit":
+        parser.error("--part does not apply to audit")
+    if args.action != "audit" and (args.output is not None or args.format != "md"):
+        parser.error("--format and --output require the audit command")
     if args.only and not args.reverse:
         parser.error("--only requires --reverse")
     if args.action == "coverage" and (args.json or (args.reverse and args.public)):
@@ -3487,6 +3651,13 @@ def main():
             finally:
                 if args.write:
                     restamp(root, out, artifacts, before, apart)
+            return
+        if args.action == "audit":
+            result = pipeline("audit", root, out, cfg, args.package, metadata, artifacts,
+                              args.laws_module, None, args.law)
+            if not result["extracted"]:
+                raise ValueError("missing or stale extraction: rerun extract")
+            audit(root, out, cfg, metadata, result, args)
             return
         result = pipeline(args.action, root, out, cfg, args.package, metadata, artifacts,
                           args.laws_module, args.part, args.law, args.module)
