@@ -11,6 +11,7 @@ the documentation does not establish support. The experimental row shows design 
 | [Creusot][creusot] | Why3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
 | [Verus][verus] | Z3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
 | Verus + Charon/Aeneas (experimental proposal) | Z3, Lean 4 | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ |
+| [Vermilion][vermilion] | Lean 4 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
 | [TraitInv][traitinv] | Kani | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ |
 | [Prusti][prusti] | Viper / SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | [Flux][flux] | SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
@@ -36,9 +37,13 @@ The proposed Verus fork would preserve trait specifications before erasure and p
 in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Verus's
 [assumptions about unverified implementations][verus-external].
 
+Vermilion is a Lean backend for Verus: it keeps Verus's specifications and translates its
+verification conditions into Lean theorems, which Lean alone checks. It extracts no program.
+
 [creusot]: https://guide.creusot.rs/logic_functions/lemma_law.html
 [verus]: https://verus-lang.github.io/verus/guide/traits.html
 [verus-external]: https://verus-lang.github.io/verus/guide/external_trait_specifications.html
+[vermilion]: https://github.com/ilyasergey/vermilion/blob/main/docs/support.md
 [traitinv]: https://www.andrew.cmu.edu/user/liminjia/research/papers/rust-vmcai24.pdf
 [prusti]: https://github.com/prusti/prusti/blob/main/prusti-tests/tests/verify/fail/trait-contracts-refinement/refine-behavioural.rs
 [flux]: https://github.com/flux-rs/flux/blob/main/tests/tests/neg/surface/trait-subtyping05.rs
