@@ -198,7 +198,8 @@ So the loop for a change is:
    law that also holds there says nothing about the change.
 4. `check --law NAME` until it is proved, then `coverage --check` and `lint`.
 
-[From a pull request to a law](docs/from-pr-to-law.md) is this loop as a one-page guide: the kinds of
+[The style](docs/style.md) says how a lawful module is laid out and how laws, their doc comments and
+their proofs are written. [From a pull request to a law](docs/from-pr-to-law.md) is this loop as a one-page guide: the kinds of
 law and when each fits, what to do with a function that does not extract, and how to tell that a
 law says something.
 
