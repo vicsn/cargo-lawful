@@ -126,6 +126,7 @@ class Scaffolder:
             for p in pids})
 
     def doc_of(self, pid):
+        """The private rustdoc JSON of a package, which document wrote."""
         return json.loads((self.out / "cargo/doc" / f"{self.crate_of[pid]}.json").read_bytes())
 
     def lawful_crates(self):

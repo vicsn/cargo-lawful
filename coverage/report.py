@@ -38,6 +38,7 @@ def norm(path):
 
 
 def is_lawful(path):
+    """Whether a path of the repository is in a lawful module."""
     return path.endswith("/lawful.rs") or "/lawful/" in path
 
 
@@ -114,6 +115,8 @@ def best(candidates, lo, hi):
 
 
 def main():
+    """Report the public functions of a crate that no law reaches, from its call graph and the
+    traces of the laws."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--rustdoc", required=True)
     parser.add_argument("--graph", required=True)

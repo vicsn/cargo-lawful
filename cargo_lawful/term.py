@@ -55,6 +55,7 @@ ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 def paint(text, color):
+    """The text in an ANSI color, on a terminal."""
     return f"\033[{color}m{text}\033[0m" if TTY else text
 
 
@@ -73,10 +74,12 @@ class Progress:
         self.draw()
 
     def update(self, fraction):
+        """Move the bar forward to fraction; it never moves back."""
         self.fraction = max(self.fraction, min(fraction, 1.0))
         self.draw()
 
     def draw(self):
+        """Draw the bar, if it shows another percentage than the last time."""
         percent = int(self.fraction * 100)
         if not TTY or session.verbose or percent == self.drawn:
             return
@@ -87,12 +90,14 @@ class Progress:
         sys.stderr.flush()
 
     def clear(self):
+        """Erase the bar, before a line is printed."""
         if TTY and not session.verbose:
             sys.stderr.write("\r\033[K")
             sys.stderr.flush()
 
 
 def record(args, output):
+    """Append a command and its output to the log."""
     if session.log is not None:
         with session.log.open("a") as stream:
             stream.write("$ " + " ".join(args) + "\n" + output + "\n")
@@ -101,6 +106,8 @@ def record(args, output):
 def show_failure(output):
     # A compiler command line can run to tens of kilobytes: cut each line.
     # Cargo redraws its progress bar in place: keep what each line ends with, and no bar.
+    """Print the last lines of the output of a tool that failed, without progress bars and colors,
+    and name the log."""
     lines = [piece for line in ANSI.sub("", output).rstrip().splitlines()
              if (piece := line.rsplit("\r", 1)[-1].rstrip()) and not BAR.search(piece)]
     lines = [line if len(line) <= 400 else line[:400] + " ..." for line in lines[-TAIL:]]

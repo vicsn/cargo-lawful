@@ -239,10 +239,14 @@ def split_parts(cfg, entry):
 
 
 def camel(name):
+    """The name of a crate or part in CamelCase, as the Lean library of its proofs is named."""
     return "".join(part[:1].upper() + part[1:] for part in re.split(r"[_-]", name) if part)
 
 
 def packages(root, metadata, selected):
+    """The library packages of the workspace that are selected, or all of them, each with its crate
+    name and the path of its lib.rs. A selected name that is no library of the workspace is an
+    error."""
     members = set(metadata["workspace_members"])
     found = {}
     for package in metadata["packages"]:
@@ -260,6 +264,7 @@ def packages(root, metadata, selected):
 
 
 def features(cfg, package):
+    """The --features argument of Cargo for a package: the configured features that it has."""
     enabled = [f for f in cfg["features"] if f in package["features"]]
     return ["--features", ",".join(enabled)] if enabled else []
 
@@ -274,6 +279,7 @@ def silence(macros):
 
 
 def version_tuple(text):
+    """A version as a tuple of three numbers, for comparing."""
     parts = re.match(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?", text.strip())
     if not parts:
         raise ValueError(f"not a version: {text!r}")

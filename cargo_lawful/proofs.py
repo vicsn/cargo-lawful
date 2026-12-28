@@ -218,6 +218,9 @@ def native_axioms(proofs):
 
 
 def prove_entry(lean, entry, law, module):
+    """Build the proofs of one entry, or one module of them, and print the verdict on each
+    implementation and law: Proved, Failed when the errors name it, Unchecked otherwise. Whether
+    the build succeeded."""
     entries = [entry]
     target = f"{entry['lib']}.{module}" if module else entry["lib"]
     progress = Progress("Proving")

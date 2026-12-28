@@ -24,6 +24,7 @@ def with_models(cfg, directories):
 
 
 def describe_models(source):
+    """A model directory as a message names it: its path, or its repository and commit."""
     return source["path"] if "path" in source else f"{source['git']} at {source['rev']}"
 
 
@@ -33,6 +34,7 @@ def model_crates(cfg):
 
 
 def locked_versions(root):
+    """The versions that Cargo.lock locks of each package, by name."""
     lock = tomllib.loads((root / "Cargo.lock").read_text())
     locked = {}
     for package in lock.get("package", []):
@@ -74,6 +76,8 @@ def models_root(root, source):
 
 
 def models_checkout(root, models):
+    """The directory of a model source: its path, or a checkout of its commit in the cache, fetched
+    once."""
     if "path" in models:
         path = (root / models["path"]).resolve()
         if not path.is_dir():

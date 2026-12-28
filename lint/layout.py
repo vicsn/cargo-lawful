@@ -60,6 +60,7 @@ LAWFUL = re.compile(r"\blawful\b")
 
 
 def git(root: Path, *args: str) -> str:
+    """Run Git in the repository, and return what it prints."""
     return subprocess.run(
         ["git", *args], cwd=root, check=True, capture_output=True, text=True
     ).stdout
@@ -92,9 +93,11 @@ class Checker:
         self.problems: list[str] = []
 
     def rel(self, path: Path) -> str:
+        """A path relative to the repository, for messages."""
         return path.relative_to(self.root).as_posix()
 
     def report(self, path: Path, message: str):
+        """Record one violation of the layout."""
         self.problems.append(f"{self.rel(path)}: {message}")
 
     def shared_model(self, parent: Path, name: str, value: str) -> bool:
@@ -173,6 +176,7 @@ class Checker:
 
 
 def stripped(path: Path) -> str:
+    """The text of a file without its line comments."""
     return "\n".join(line.split("//", 1)[0] for line in path.read_text().splitlines())
 
 
@@ -227,6 +231,7 @@ def check_abstract_externals(checker: Checker, root: Path):
 
 
 def main() -> int:
+    """Check the layout of every lawful module of the repository, and print each violation."""
     root = Path(sys.argv[1]).resolve()
     checker = Checker(root)
     files = source_files(root)

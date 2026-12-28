@@ -9,6 +9,7 @@ from .config import capped_rustflags, LAWS_MODULE, package_cfg, packages, rustfl
 from .term import attempt, Failure, Progress, quietly, run, show_failure, status
 
 def render(ty, paths):
+    """A type of rustdoc JSON as Rust writes it, with the full path of each named type."""
     if not isinstance(ty, dict):
         return "_"
     if "resolved_path" in ty:

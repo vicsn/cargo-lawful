@@ -162,11 +162,14 @@ class Workspace:
 
 
 def run_lint(args, ws):
+    """cargo lawful lint: the linters, which read the source alone."""
     own(ws.out)
     lint(ws.root, ws.out, config(ws.root), args.linters, args.report, args.pr)
 
 
 def run_impact(args, ws):
+    """cargo lawful impact: what a change touches, with the laws that reach it if the traces are
+    current."""
     cfg = config(ws.root, missing_ok=True)
     revisions = args.revisions or cfg.get("lint", {}).get("diff", {}).get("baseline")
     if not revisions:
@@ -183,12 +186,14 @@ def run_impact(args, ws):
 
 
 def run_probe(args, ws):
+    """cargo lawful probe: whether one function extracts."""
     cfg = ws.config(args, missing_ok=True)
     with ws.locked():
         probe(ws.root, ws.out, cfg, ws.metadata, args.target, args.package, args.part)
 
 
 def run_init(args, ws):
+    """cargo lawful init: the first lawful.toml of a workspace."""
     artifacts = ws.artifacts(args)
     with ws.locked():
         init(ws.root, ws.out, ws.metadata, args.package, artifacts, args.laws_module, args.models)
@@ -205,6 +210,8 @@ def current_extraction(action, args, ws, cfg, artifacts, parts):
 
 
 def run_coverage(args, ws):
+    """cargo lawful coverage: the reports over a current extraction. After --write the extraction is
+    still current."""
     cfg, artifacts = ws.config(args), ws.artifacts(args)
     with ws.locked():
         result = current_extraction("coverage", args, ws, cfg, artifacts, args.part)
@@ -218,6 +225,7 @@ def run_coverage(args, ws):
 
 
 def run_audit(args, ws):
+    """cargo lawful audit: the report of the trusted code of each crate."""
     cfg, artifacts = ws.config(args), ws.artifacts(args)
     with ws.locked():
         result = current_extraction("audit", args, ws, cfg, artifacts, None)
@@ -225,6 +233,8 @@ def run_audit(args, ws):
 
 
 def run_steps(args, ws):
+    """The steps of the pipeline, and their result as JSON or as one line per thing found or
+    checked."""
     cfg, artifacts = ws.config(args), ws.artifacts(args)
     with ws.locked():
         result = pipeline(args.action, ws.root, ws.out, cfg, args.package, ws.metadata, artifacts,

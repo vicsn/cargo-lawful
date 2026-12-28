@@ -60,6 +60,7 @@ def extraction_config(root):
 
 
 def files(root):
+    """The files under a directory, outside Git, Lake and build directories."""
     if not root.exists():
         return []
     return [p for p in root.rglob("*") if p.is_file()
@@ -77,6 +78,7 @@ def sources(root, *excluded):
 
 
 def save(path, data):
+    """Write data as JSON, in one step, so that a reader never sees half of it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
@@ -84,6 +86,7 @@ def save(path, data):
 
 
 def load(path):
+    """The JSON of a file, or None if there is none."""
     return json.loads(path.read_text()) if path.exists() else None
 
 

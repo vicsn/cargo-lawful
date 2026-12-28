@@ -6,6 +6,7 @@ import re
 from .term import ANSI, session, status
 
 def span_of(meta):
+    """The file and the first and last positions of an item of a translation, or None."""
     span = meta.get("span") or {}
     data = (span.get("Untagged") or span.get("Tagged") or span).get("data")
     if not data:
@@ -169,6 +170,7 @@ def unmatched_patterns(options, crate):
 
 
 def warn_unmatched(cfg, llbc):
+    """Warn once of each --include of the configuration that names no item of the translation."""
     options = [o for o in cfg["charon"] if o.startswith(MATCHED) and o not in session.warned]
     # A probe starts elsewhere than the laws that the options were written for.
     if not options or not llbc.exists() or cfg.get("probe"):

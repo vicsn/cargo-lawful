@@ -346,6 +346,8 @@ def read_policy(path):
 
 
 def main():
+    """Report how each law is linked to production, write or check the doc lines, and fail on a law
+    without a link that is no exception."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--laws", nargs="+", required=True, metavar="TARGET=TSV")
     parser.add_argument("--rustdoc", nargs="+", required=True, metavar="JSON")

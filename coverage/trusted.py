@@ -43,6 +43,7 @@ GROUPS = {
 
 
 def is_lawful(path):
+    """Whether a path of the repository is in a lawful module."""
     return path.endswith("/lawful.rs") or "/lawful/" in path
 
 
@@ -121,6 +122,7 @@ def percents(parts):
 
 
 def doc_line(indent, lines):
+    """The generated last line of a law's doc comment, from its lines by role."""
     groups = [sum(lines[r] for r in roles) for roles in GROUPS.values()]
     shares = percents([*groups, lines["production"]])
     total = sum(groups) + lines["production"]
@@ -166,6 +168,7 @@ def update(path, law, lines, write):
 
 
 def main():
+    """Report how much of what each law runs is lawful code, and write or check the doc lines."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--laws", nargs="+", required=True, metavar="TARGET=TSV")
     mode = parser.add_mutually_exclusive_group()

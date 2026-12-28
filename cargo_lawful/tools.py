@@ -32,6 +32,8 @@ def check_sysroot(charon):
 
 
 def tools_paths(cfg):
+    """The binaries of Charon and Aeneas: those of the release in the cache, or CHARON and AENEAS. A
+    missing one is an error that names the command to install it."""
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
     release = cache / "hax/tools/aeneas" / cfg["release"]
     charon = os.environ.get("CHARON", release / "charon")

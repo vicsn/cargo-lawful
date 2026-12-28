@@ -168,6 +168,9 @@ class Diagnosis:
     def blame(self, pattern, why, trait=False, started=False):
         # Charon names the n-th anonymous item of a module (const _: () = ...) _#n, which its
         # patterns cannot say: _ matches it.
+        """Record the option that leaves pattern out, or that it is stuck: a whole crate that is not
+        protected becomes opaque, a trait is hidden, an item becomes opaque, and what the
+        extraction starts from or what already has the option can only be reported."""
         pattern = re.sub(r"\b_#\d+\b", "_", pattern)
         crate = pattern.split("::")[0]
         whole = f"--opaque={crate}::*"
@@ -236,6 +239,8 @@ class Diagnosis:
         return False
 
     def blame_meta(self, meta, why, trait=False):
+        """Blame the item of meta, unless it is a function of the crate under proof that may not
+        become opaque."""
         pattern = name_pattern(meta["name"])
         if pattern.split("::")[0] == self.entry["crate"] and not trait \
                 and not self.disposable(meta):
@@ -244,6 +249,7 @@ class Diagnosis:
         self.blame(pattern, why, trait, meta.get("started_from", False))
 
     def innermost(self, path, beg, end):
+        """The innermost function of the translation that holds the span, if any."""
         within = [f for f in self.funs if f[0] == path and f[1] <= beg and end <= f[2]]
         return max(within, key=lambda f: (f[1], tuple(-x for x in f[2])))[3] if within else None
 
@@ -263,10 +269,13 @@ class Diagnosis:
                 self.repairs.setdefault(option, "Charon could not find its clauses")
 
     def hidden(self):
+        """The last names of the traits that the options hide."""
         return {o.split("=", 1)[1].split("::")[-1] for o in self.cfg["charon"]
                 if o.startswith("--hide-traits=")}
 
     def charon(self):
+        """Blame what Charon failed on: the traits whose clauses it could not find, or else the
+        items it marks with errors."""
         self.missing_clauses()
         if self.repairs:
             return
@@ -276,6 +285,7 @@ class Diagnosis:
                     self.blame_meta(decl["item_meta"], "Charon failed on it", kind == "trait_decls")
 
     def aeneas_log(self):
+        """The log of Aeneas as plain text, one message per line."""
         log = self.out / "aeneas.log"
         # Progress bars share lines with the messages: split them off, and drop the colors.
         text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", log.read_text() if log.exists() else "")
