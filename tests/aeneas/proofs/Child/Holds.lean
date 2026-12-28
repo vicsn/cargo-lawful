@@ -2,7 +2,7 @@ import LawfulCheck.Auto
 import LawfulCheck.Check
 import Child.Gen.Funs
 
-/-! The law of `parent::LawfulToggle` for `child::Switch`: toggling twice gives back the switch. -/
+/-! The trait law of `parent::LawfulToggle` for `child::Switch`: toggling twice gives back the switch. -/
 
 open Aeneas Aeneas.Std Result
 
@@ -18,11 +18,11 @@ theorem involutive.holds : lawful% child.Switch.Insts.ParentLawfulToggle involut
 
 end child.Switch.Insts.ParentLawfulToggle
 
-/-! The claim of `child::formal::claims`: toggling changes a switch. -/
+/-! The law of `child::lawful::laws`: toggling changes a switch. -/
 
-namespace child.formal.claims
+namespace child.lawful.laws
 
-theorem toggle_flips.holds : claim% toggle_flips := by
+theorem toggle_flips.holds : law% toggle_flips := by
   lawful_auto
 
-end child.formal.claims
+end child.lawful.laws

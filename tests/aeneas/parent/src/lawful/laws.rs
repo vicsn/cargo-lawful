@@ -1,4 +1,4 @@
-//! The claims of the parent library: every function here returns `true` on every input.
+//! The laws of the parent library: every function here returns `true` on every input.
 
 use super::flip;
 

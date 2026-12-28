@@ -53,7 +53,7 @@ class Defaults(unittest.TestCase):
 
 
 class Parts(unittest.TestCase):
-    PART = '[package.a-b.part.tables]\nclaims = ["tables::claims"]\ncharon = ["--inline=a_b::f"]\n'
+    PART = '[package.a-b.part.tables]\nlaws = ["tables::laws"]\ncharon = ["--inline=a_b::f"]\n'
 
     def config(self, text):
         with tempfile.TemporaryDirectory() as root:
@@ -62,7 +62,7 @@ class Parts(unittest.TestCase):
 
     def entry(self, *modules):
         return dict(package="a-b", cargo="a-b", lib="AB", impls=[], contracts=[],
-                    claims=[dict(module=m) for m in modules])
+                    laws=[dict(module=m) for m in modules])
 
     def test_options_are_apart(self):
         cfg = self.config('charon = ["--x"]\n[package.a-b]\ncharon = ["--y"]\nfeatures = ["f"]\n' + self.PART)
@@ -72,15 +72,15 @@ class Parts(unittest.TestCase):
 
     def test_split(self):
         cfg = self.config(self.PART)
-        whole, part = lawful.split_parts(cfg, self.entry("a_b::claims", "a_b::tables::claims"))
-        self.assertEqual([m["module"] for m in whole["claims"]], ["a_b::claims"])
+        whole, part = lawful.split_parts(cfg, self.entry("a_b::laws", "a_b::tables::laws"))
+        self.assertEqual([m["module"] for m in whole["laws"]], ["a_b::laws"])
         self.assertEqual((part["package"], part["lib"], part["cargo"]), ("a-b.tables", "ABTables", "a-b"))
-        self.assertEqual([m["module"] for m in part["claims"]], ["a_b::tables::claims"])
+        self.assertEqual([m["module"] for m in part["laws"]], ["a_b::tables::laws"])
 
-    def test_part_without_claims_fails(self):
-        with self.assertRaisesRegex(ValueError, "hold no claim"):
-            lawful.split_parts(self.config(self.PART), self.entry("a_b::claims"))
-        with self.assertRaisesRegex(ValueError, "must set claims"):
+    def test_part_without_laws_fails(self):
+        with self.assertRaisesRegex(ValueError, "hold no law"):
+            lawful.split_parts(self.config(self.PART), self.entry("a_b::laws"))
+        with self.assertRaisesRegex(ValueError, "must set laws"):
             self.config('[package.a-b.part.tables]\ncharon = []\n')
 
 
@@ -110,10 +110,10 @@ class Scaffold(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "block.rs"
             path.write_text("pub struct Block;\n\n#[cfg(test)]\nmod tests {}\n")
-            lawful.insert_mod(path, "formal")
-            lawful.insert_mod(path, "formal")
+            lawful.insert_mod(path, "lawful")
+            lawful.insert_mod(path, "lawful")
             self.assertEqual(path.read_text(),
-                             "pub struct Block;\n\nmod formal;\n\n#[cfg(test)]\nmod tests {}\n")
+                             "pub struct Block;\n\nmod lawful;\n\n#[cfg(test)]\nmod tests {}\n")
 
     def test_source_text_keeps_indentation(self):
         with tempfile.TemporaryDirectory() as root:

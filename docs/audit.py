@@ -26,7 +26,7 @@ def path(d,col=C["muted"],dash=None):
     out.append(f'<path d="{d}" fill="none" stroke="{col}" stroke-width="1.3"{ds} marker-end="url(#a)"/>')
 
 text(24,34,"cargo lawful: who audits what",16,C["ink"],"bold")
-text(24,54,"A dependency states laws in Rust; a client implements them. Lean checks every proof; only the colored inputs are trusted.",10.5,C["muted"])
+text(24,54,"A dependency states trait laws in Rust; a client implements them. Lean checks every proof; only the colored inputs are trusted.",10.5,C["muted"])
 
 # legend
 lx, ly = 24, 72
@@ -54,21 +54,21 @@ for k,t in [("src","Rust sources"),("cfg","lawful.toml"),("cl","cargo lawful che
 def lane_content(y0, dep):
     x,w = cols["src"]
     if dep:
-        a = box(x,y0+30,w,["Lawful* traits","laws: provided fn -> bool","LawfulBlock, LawfulEpocher, ...","consensus/src/formal.rs"],"purple")
+        a = box(x,y0+30,w,["Lawful* traits","trait laws: provided fn -> bool","LawfulBlock, LawfulEpocher, ...","consensus/src/lawful.rs"],"purple")
         b = box(x,y0+112,w,["own implementations","N3f1, FixedEpocher:","what they override"],"purple")
     else:
-        a = box(x,y0+30,w,["impl LawfulBlock for Block","overrides = terms of the laws","(hash_collides), LawfulBlockCfg","block/formal/claims.rs"],"blue")
+        a = box(x,y0+30,w,["impl LawfulBlock for Block","overrides = terms of the trait laws","(hash_collides), LawfulBlockCfg","block/lawful/laws.rs"],"blue")
         b = box(x,y0+112,w,["contracts.rs","contract_* fn -> bool:","proved, then step specs"],"green")
     k = "purple" if dep else "blue"
     x,w = cols["cfg"]
     c = box(x,y0+30,w,["-abstract-externals","opaque fns assumed to","return (derived by init)"],k)
     d = box(x,y0+112,w,["--include, version","bodies the proofs need;","adds no assumption"],"green")
     x,w = cols["cl"]
-    e = box(x,y0+30,w,["generated, in target/","track-claims: rustdoc","init: derive assumptions","extract: Charon + Aeneas","  (crate models swapped in)","scaffold: try lawful_auto","derived.json, gen/"],"green")
+    e = box(x,y0+30,w,["generated, in target/","track-laws: rustdoc","init: derive assumptions","extract: Charon + Aeneas","  (crate models swapped in)","scaffold: try lawful_auto","derived.json, gen/"],"green")
     x,w = cols["pr"]
     f = box(x,y0+30,w,["Holds.lean","Contracts.lean","lawful_auto, or AI","no review"],"green")
     x,w = cols["res"]
-    g = box(x,y0+30,w,["#check_lawful","#check_claims","exact statement,","std axioms only"],"green")
+    g = box(x,y0+30,w,["#check_lawful","#check_laws","exact statement,","std axioms only"],"green")
     text(x+10,y0+124,"Proved",11.5,C["green"],"bold")
     text(x+10,y0+139,"<trait> for <type>",9.5,C["muted"])
     mid = lambda bx: bx[1]+bx[3]/2
@@ -84,13 +84,13 @@ def lane_content(y0, dep):
 
 dy, cy = 142, 352
 lane(dy,196,"DEPENDENCY","commonware-consensus (a library)")
-lane(cy,196,"CLIENT","tempo-consensus (implements the dependency's laws)")
+lane(cy,196,"CLIENT","tempo-consensus (implements the dependency's trait laws)")
 # replace the src->cfg arrow: it is drawn per lane; fine as "states"
 da = lane_content(dy,True)
 ca = lane_content(cy,False)
-# laws flow down
+# trait laws flow down
 path(f"M {da[0]} {da[1]+da[3]/2} L 30 {da[1]+da[3]/2} L 30 {ca[1]+ca[3]/2} L {ca[0]-2} {ca[1]+ca[3]/2}", C["purple"])
-text(36,cy-6,"laws reused as stated; client does not re-audit them",9.5,C["purple"])
+text(36,cy-6,"trait laws reused as stated; client does not re-audit them",9.5,C["purple"])
 
 # toolchain band
 ty = 566

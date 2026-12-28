@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Report which public entrypoints of a crate reach functions that formal claims cover.
+"""Report which public entrypoints of a crate reach functions that lawful laws cover.
 
 Inputs:
   --rustdoc   rustdoc JSON of the crate (the public entrypoints)
-  --graph     the crate's call graph, written by the claim_callgraph Dylint library
-  --claims    TSV files from #claim_coverage (the extracted functions each claim reaches)
+  --graph     the crate's call graph, written by the law_callgraph Dylint library
+  --laws    TSV files from #law_coverage (the extracted functions each law reaches)
 
-A function is covered if a claim reaches it and it lies outside the formal modules (formal.rs
-and formal/), so that only production code counts. For each entrypoint the report gives the covered
+A function is covered if a law reaches it and it lies outside the lawful modules (lawful.rs
+and lawful/), so that only production code counts. For each entrypoint the report gives the covered
 functions it reaches, the glue (uncovered functions it reaches that lie on a path to a covered
 function) and how many other uncovered functions of the crate it reaches. The search does not
 continue past a covered function: the report groups its callees with it. The
-trait implementations it dispatches to are the claims' assumptions, listed separately.
+trait implementations it dispatches to are the laws' assumptions, listed separately.
 
 The call graph over-approximates trait dispatch (a generic call reaches every implementation in
 the crate), so reachability is an upper bound.
@@ -37,8 +37,8 @@ def norm(path):
     return match.group(1) if match else path
 
 
-def is_formal(path):
-    return path.endswith("/formal.rs") or "/formal/" in path
+def is_lawful(path):
+    return path.endswith("/lawful.rs") or "/lawful/" in path
 
 
 def type_name(ty, paths):
@@ -117,7 +117,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--rustdoc", required=True)
     parser.add_argument("--graph", required=True)
-    parser.add_argument("--claims", nargs="+", required=True)
+    parser.add_argument("--laws", nargs="+", required=True)
     parser.add_argument("--only", default="", help="report entrypoints under this file prefix")
     parser.add_argument("--json", help="write the per-entrypoint details here")
     parser.add_argument(
@@ -138,25 +138,25 @@ def main():
         f: [c for c in cs if nodes[c[0]]["kind"] in ("Fn", "AssocFn")] for f, cs in by_file.items()
     }
 
-    # The covered functions: graph nodes of production files that a claim reaches.
+    # The covered functions: graph nodes of production files that a law reaches.
     covered = collections.defaultdict(set)
     unmatched = set()
-    for tsv in args.claims:
+    for tsv in args.laws:
         for line in open(tsv):
             fields = line.rstrip("\n").split("\t")
             if len(fields) != 7:
                 continue
-            claim, _, rust, file, lo, hi, _ = fields
+            law, _, rust, file, lo, hi, _ = fields
             if file.startswith("/"):
                 continue
             file = norm(file)
-            if is_formal(file):
+            if is_lawful(file):
                 continue
             node = best(by_file.get(file, []), int(lo), int(hi))
             if node is None:
                 unmatched.add((rust, file, lo))
             else:
-                covered[node].add(claim)
+                covered[node].add(law)
 
     # Nodes that reach a covered function.
     pred = collections.defaultdict(list)
@@ -189,7 +189,7 @@ def main():
             for m, how in succ[n]:
                 if n in covered:
                     # Inside covered code: follow only covered callees. Dispatch targets are the
-                    # claims' assumptions; any other local body would be code the proof skipped.
+                    # laws' assumptions; any other local body would be code the proof skipped.
                     if how == "dispatch":
                         assumed.add(m)
                         continue
@@ -209,7 +209,7 @@ def main():
             "kind": kind,
             "matched": True,
             "covered": sorted(nodes[n]["name"] for n in reached),
-            "claims": sorted({c for n in reached for c in covered[n]}),
+            "laws": sorted({c for n in reached for c in covered[n]}),
             "glue": sorted(nodes[n]["name"] for n in glue),
             "assumed": sorted(nodes[n]["name"] for n in assumed),
             "escapes": sorted(nodes[n]["name"] for n in escapes),
@@ -226,7 +226,7 @@ def main():
     for n in sorted(covered, key=lambda n: nodes[n]["name"]):
         print(f"  {nodes[n]['name']}  [{', '.join(sorted(covered[n]))}]")
     if unmatched:
-        print(f"claim definitions without a graph node (constants, or bodies MIR lacks): {len(unmatched)}")
+        print(f"law definitions without a graph node (constants, or bodies MIR lacks): {len(unmatched)}")
         for rust, file, lo in sorted(unmatched):
             print(f"  {rust} ({file}:{lo})")
     print()

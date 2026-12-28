@@ -1,4 +1,4 @@
-//! The claims about switches: every function here returns `true` on every input.
+//! The laws about switches: every function here returns `true` on every input.
 
 use crate::Switch;
 use parent::LawfulToggle;

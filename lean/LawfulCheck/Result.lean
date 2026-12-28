@@ -22,7 +22,7 @@ theorem exists_of_spec {α : Type _} {m : Result α} {P : α → Prop} (h : m �
   cases m <;> simp_all
 
 /-- A program returns exactly when it satisfies the postcondition `True`: the form of the
-hypotheses of `claim%` and `lawful%`. -/
+hypotheses of `law%` and `lawful%`. -/
 theorem exists_ok_iff_spec {α : Type _} (m : Result α) : (∃ v, m = .ok v) ↔ m ⦃ _ => True ⦄ := by
   cases m <;> simp
 

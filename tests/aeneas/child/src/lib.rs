@@ -2,9 +2,9 @@
 
 use parent::LawfulToggle;
 
-// The claims, compiled only for cargo lawful (which sets cfg(lawful)) and for tests.
+// The laws, compiled only for cargo lawful (which sets cfg(lawful)) and for tests.
 #[cfg(any(lawful, test))]
-pub mod formal;
+pub mod lawful;
 
 /// A switch that is on or off.
 #[derive(Clone, Copy)]

@@ -1,19 +1,19 @@
 # cargo lawful
 
-A Cargo subcommand that finds every implementation of a `Lawful*` trait and every claim in a
+A Cargo subcommand that finds every implementation of a `Lawful*` trait and every law in a
 workspace, extracts the production crate to Lean with Charon and Aeneas, and checks a proof of
-every law of every implementation and of every claim.
+every trait law of every implementation and of every law.
 
-A lawful trait is a Rust trait whose name starts with `Lawful`. Its laws are its provided methods
+A lawful trait is a Rust trait whose name starts with `Lawful`. Its trait laws are its provided methods
 that return `bool` and that no other provided method calls: each returns `true` on every input
 exactly when its property holds of the implementing type. An implementation supplies the required
-methods and must not override a law. The trait may live in any crate, including a dependency;
+methods and must not override a trait law. The trait may live in any crate, including a dependency;
 the implementations must be in the workspace.
 
-A claim is a function of a workspace package that returns `bool`, directly in a module whose path
-ends with `formal::claims` (`--claims-module` names another): it returns `true` on every input
-exactly when its property holds. Every function of such a module is a claim, so the module holds
-nothing else; what the claims are stated in goes in its submodules.
+A law is a function of a workspace package that returns `bool`, directly in a module whose path
+ends with `lawful::laws` (`--laws-module` names another): it returns `true` on every input
+exactly when its property holds. Every function of such a module is a law, so the module holds
+nothing else; what the laws are stated in goes in its submodules.
 
 ```sh
 chmod +x cargo-lawful
@@ -31,7 +31,7 @@ library there for a package that has none.
 
 ## What is trusted
 
-![The flow of cargo lawful for a dependency that states laws and a client that implements them, colored by who audits each input](docs/audit.svg)
+![The flow of cargo lawful for a dependency that states trait laws and a client that implements them, colored by who audits each input](docs/audit.svg)
 
 Only the colored inputs are trusted:
 
@@ -39,9 +39,9 @@ Only the colored inputs are trusted:
   (`lean/LawfulCheck/Check.lean` and `Prelude.lean`), and the models: Aeneas's library for the
   standard library, and [models of dependencies](#models-of-dependencies). Each is pinned, so a
   new pin or a new model needs a new audit.
-* **By the library:** its laws, and the assumptions of its own implementations. Its clients reuse
+* **By the library:** its trait laws, and the assumptions of its own implementations. Its clients reuse
   them.
-* **By the client:** its implementations (what they override is part of the laws' statement) and
+* **By the client:** its implementations (what they override is part of the trait laws' statement) and
   their assumptions.
 
 An *assumption* is what an option of `lawful.toml` takes for granted without a proof. [Options](#options)
@@ -49,7 +49,7 @@ marks every option that makes one, mostly `-abstract-externals`. Aeneas already 
 function of its arguments.
 
 Everything else needs no review. An item that is neither extracted nor modeled becomes an
-`opaque` constant, of which Lean knows only the type: a law that needs more of it fails rather than
+`opaque` constant, of which Lean knows only the type: a trait law that needs more of it fails rather than
 holds by accident. The extraction, the [contracts](#contracts) and the proofs are checked by Lean
 ([What Lean checks](#what-lean-checks)), so a wrong one fails. An AI can therefore write the proofs and
 choose the options that assume nothing.
@@ -57,26 +57,26 @@ choose the options that assume nothing.
 ## What Lean checks
 
 `prove` builds the proofs with the bundled checker. For each package, `#check_lawful <crate>`
-fails unless every implementation leaves each law at the trait's body and has a theorem
-`<impl>.<law>.holds` whose statement is exactly `lawful% <impl> <law>`, using only Lean's
+fails unless every implementation leaves each trait law at the trait's body and has a theorem
+`<impl>.<trait_law>.holds` whose statement is exactly `lawful% <impl> <trait_law>`, using only Lean's
 standard axioms:
 
-> For all parameters of the implementation and all arguments of the law, if each function of
-> every trait implementation among them returns (`∀ x, f x ⦃ _ => True ⦄`), the law returns
+> For all parameters of the implementation and all arguments of the trait law, if each function of
+> every trait implementation among them returns (`∀ x, f x ⦃ _ => True ⦄`), the trait law returns
 > `ok true`.
 
 The hypotheses take the abstracted functions of the assumptions too, which Aeneas passes as the
 fields of a structure `Externals`. They are stated as specs, so Aeneas's `step*` steps over the
-calls. `#check_claims <module>` fails unless every constant directly in the namespace of a module
-of claims is a claim with a theorem `<claim>.holds` stating exactly `claim% <claim>`:
+calls. `#check_laws <module>` fails unless every constant directly in the namespace of a module
+of laws is a law with a theorem `<law>.holds` stating exactly `law% <law>`:
 
-> For all arguments of the claim, if each function of every trait implementation among them
-> returns, the claim returns `ok true`.
+> For all arguments of the law, if each function of every trait implementation among them
+> returns, the law returns `ok true`.
 
-So a claim holds for every implementation of its traits whose functions return, and a loop in the
-claim itself (which Aeneas extracts to a function `<claim>_loop` beside it) fails the check: move
+So a law holds for every implementation of its traits whose functions return, and a loop in the
+law itself (which Aeneas extracts to a function `<law>_loop` beside it) fails the check: move
 it into a function of another module. `#check_contracts <crate>` checks a theorem
-`<contract>.holds` of `claim% <contract>` for every contract the same way. A `sorry` or an error
+`<contract>.holds` of `law% <contract>` for every contract the same way. A `sorry` or an error
 fails the command. `Check.lean` states all this precisely.
 
 ## Commands
@@ -87,66 +87,66 @@ fails the command. `Check.lean` states all this precisely.
   trait's base is its first supertrait that is not lawful (`Block` for `LawfulBlock`), and for
   each type that implements the base of a trait of the selected packages or their
   dependencies but not the trait, it writes an implementation whose required methods are
-  `todo!()`, so its laws cannot be proved until they are filled in. The template goes into a
-  module `formal` beside the type when the type's crate depends on the trait's crate, and after
+  `todo!()`, so its trait laws cannot be proved until they are filled in. The template goes into a
+  module `lawful` beside the type when the type's crate depends on the trait's crate, and after
   the trait otherwise. A generic implementation keeps the generics and where clause of the
   implementation of the base. Traits without a base are listed for a human to implement.
-* `impact` lists the production functions that a change touches, and the claims that reach each
-  ([From a change to a claim](#from-a-change-to-a-claim)).
-* `probe` tells whether one function extracts, before there is a claim about it.
-* `track-claims` records, with private rustdoc JSON, every local, non-blanket implementation of a
-  `Lawful*` trait in the selected packages, their claims and their [contracts](#contracts), in
-  `manifest.json`. Packages with neither an implementation nor a claim are skipped.
-* `extract` tracks the claims again if the source changed since, and translates each such package with Charon, starting from its lawful implementations,
-  contracts and modules of claims and swapping in the [models](#models-of-dependencies), then
+* `impact` lists the production functions that a change touches, and the laws that reach each
+  ([From a change to a law](#from-a-change-to-a-law)).
+* `probe` tells whether one function extracts, before there is a law about it.
+* `track-laws` records, with private rustdoc JSON, every local, non-blanket implementation of a
+  `Lawful*` trait in the selected packages, their laws and their [contracts](#contracts), in
+  `manifest.json`. Packages with neither an implementation nor a law are skipped.
+* `extract` tracks the laws again if the source changed since, and translates each such package with Charon, starting from its lawful implementations,
+  contracts and modules of laws and swapping in the [models](#models-of-dependencies), then
   with Aeneas into `gen/<package>/`, repairing each failure with a
   [derived option](#what-cargo-lawful-derives) until Lean builds the extraction. For a package
-  without proofs, it writes `Holds.lean` with one goal per law and claim and `Contracts.lean` with
+  without proofs, it writes `Holds.lean` with one goal per trait law and law and `Contracts.lean` with
   one per contract, tried with [`lawful_auto`](#automation); it adds the goals of new contracts
   to an existing `Contracts.lean`.
 * `prove` builds the proofs against the fresh extraction ([What Lean checks](#what-lean-checks)).
-* `coverage` reports [claim coverage](#claim-coverage) from a current extraction.
+* `coverage` reports [law coverage](#law-coverage) from a current extraction.
 * `lint` runs the [linters](#linters).
 * `status` reports whether the extraction and the proofs are current.
-* `check` runs `track-claims`, `extract` and `prove` in order. A package or part that does not extract,
+* `check` runs `track-laws`, `extract` and `prove` in order. A package or part that does not extract,
   or whose proofs do not build, leaves the verdicts of the others: the command reports them all, then
   fails.
 
 Without `-p`, the commands take the whole workspace. A workspace need not keep every crate compiling
 with `cfg(lawful)`: a package that does not, and whose sources name no `Lawful*` trait, no contract
-and no module of claims, is reported as `Skipped` and left out. A package that names one, or that
+and no module of laws, is reported as `Skipped` and left out. A package that names one, or that
 `-p` selects, must compile.
 
-`-p PACKAGE` selects packages. `--part NAME` selects a [part](#configuration) of them, and `--claim NAME`
-the package or part that holds one claim, whose verdict alone is printed. `prove --module NAME` builds
+`-p PACKAGE` selects packages. `--part NAME` selects a [part](#configuration) of them, and `--law NAME`
+the package or part that holds one law, whose verdict alone is printed. `prove --module NAME` builds
 only the module `<Lib>.NAME` of the proofs and what it imports: it is the quick way to iterate on one
-file, and checks no claim.
+file, and checks no law.
 
 Each command but `lint`, `impact` and `probe` requires the directory of the proofs, `--artifacts PATH` or `artifacts` of
 `lawful.toml`, and accepts
 `--output-dir PATH` for a dedicated empty or previously initialized directory for everything
 else. The default is Cargo's target directory plus `lawful/`. The extraction is written there
-only: it is derived, so a workspace does not commit it. `--claims-module PATH` (default
-`formal::claims`) names the modules of claims by the end of their path. `--models DIR`
+only: it is derived, so a workspace does not commit it. `--laws-module PATH` (default
+`lawful::laws`) names the modules of laws by the end of their path. `--models DIR`
 (repeatable) names the directories of the [models of dependencies](#models-of-dependencies)
 instead of `[[models]]` of `lawful.toml`. Stderr shows a progress
 bar for each step on a terminal, then one line per implementation, `Proved <trait> for <type>`,
-and one per claim, `Proved claim <path>`, or `Failed` when the check rejects it. The output of
+and one per law, `Proved law <path>`, or `Failed` when the check rejects it. The output of
 Cargo, Charon, Aeneas and Lake goes to `lawful.log` in the output directory; a failing step also
 prints its last lines or the Lean errors. `-v` shows all of it, and `--json` prints the result
 as JSON on stdout.
 
 Every compilation of cargo lawful (rustdoc and Charon) sets `--cfg lawful`, so code needed only for
-the proofs, such as the modules of claims, can be compiled with `#[cfg(lawful)]`. Declare it to
+the proofs, such as the modules of laws, can be compiled with `#[cfg(lawful)]`. Declare it to
 the `unexpected_cfgs` lint with `check-cfg = ["cfg(lawful)"]`. It also caps lints at warnings
 (`--cap-lints warn`), so that a workspace that denies warnings, such as code only the proofs use,
 still extracts.
 
-## From a change to a claim
+## From a change to a law
 
-A change to production, such as a pull request, asks two questions: which proved claims does it
-touch, and what should now be claimed that is not? Two commands answer them from the source, before
-any claim is written.
+A change to production, such as a pull request, asks two questions: which proved laws does it
+touch, and what should now be a law that is not? Two commands answer them from the source, before
+any law is written.
 
 ```sh
 cargo lawful impact main            # the working tree against a revision
@@ -155,15 +155,15 @@ cargo lawful impact                 # against the baseline of [lint.diff]
 ```
 
 `impact` lists every production function whose code differs. Changes of comments and formatting are
-counted and left out, as are formal modules and tests. It reads the traces of the last
+counted and left out, as are lawful modules and tests. It reads the traces of the last
 `cargo lawful coverage`, and says for each function:
 
-* **Reached by claims**: the claims that run it, and those that rely on it through a
-  [refinement](#claim-coverage). The change may have made them false, or made them say too little:
+* **Reached by laws**: the laws that run it, and those that rely on it through a
+  [refinement](#law-coverage). The change may have made them false, or made them say too little:
   prove them again, and read their statements against the new code.
-* **Reached by no claim**: nothing is proved of it. It marks the `async` ones, and those whose model
+* **Reached by no law**: nothing is proved of it. It marks the `async` ones, and those whose model
   is only tested against production.
-* **No longer there**: a claim or model that named it is out of date.
+* **No longer there**: a law or model that named it is out of date.
 
 If the traces are of another source, it matches functions by name and says so; without traces, or
 without a `lawful.toml`, it lists the functions alone. `--json` prints the report as JSON.
@@ -173,7 +173,7 @@ cargo lawful probe storage/src/freezer.rs:120            # the function at a lin
 cargo lawful probe -p my-crate 'crate::freezer::_::put'  # or a pattern of Charon
 ```
 
-`probe` extracts one function with the options of its package (and of `--part NAME`), as if a claim
+`probe` extracts one function with the options of its package (and of `--part NAME`), as if a law
 called it, and reports what that takes: `Extracts`, with the options it had to derive and the
 functions it calls that stay opaque, or the failure of Charon, Aeneas or Lean with a hint when it is
 a known one. It takes seconds to minutes, writes beside the package's extraction (in
@@ -192,29 +192,29 @@ So the loop for a change is:
 
 1. `impact`: list what changed. For each function, write down what could go wrong if it were wrong.
 2. Rank by that risk, not by which is easiest. `probe` the candidates: one that does not extract
-   needs a claim on a function it calls, or a model with a claim or a test that links it to
+   needs a law on a function it calls, or a model with a law or a test that links it to
    production, and the report says which.
-3. State each claim on production's function, and run it as a test on the code before the change: a
-   claim that also holds there says nothing about the change.
-4. `check --claim NAME` until it is proved, then `coverage --check` and `lint`.
+3. State each law on production's function, and run it as a test on the code before the change: a
+   law that also holds there says nothing about the change.
+4. `check --law NAME` until it is proved, then `coverage --check` and `lint`.
 
-[From a pull request to a claim](docs/from-pr-to-claim.md) is this loop as a one-page guide: the kinds of
-claim and when each fits, what to do with a function that does not extract, and how to tell that a
-claim says something.
+[From a pull request to a law](docs/from-pr-to-law.md) is this loop as a one-page guide: the kinds of
+law and when each fits, what to do with a function that does not extract, and how to tell that a
+law says something.
 
-## Claim coverage
+## Law coverage
 
-After `check` or `track-claims` and `extract`, run `cargo lawful coverage`. It traces each
-tracked claim through the extracted functions and counts distinct source lines per claim.
-The report separates the statement, model and harness under `formal/` from production code.
-It measures which functions a claim reaches. It does not establish that the claim was proved.
+After `check` or `track-laws` and `extract`, run `cargo lawful coverage`. It traces each
+tracked law through the extracted functions and counts distinct source lines per law.
+The report separates the statement, model and harness under `lawful/` from production code.
+It measures which functions a law reaches. It does not establish that the law was proved.
 Use `-p PACKAGE` to select a package. Reports and traces live under `target/lawful/coverage`.
 
 * `--write` updates generated Rust doc comments. The two lines that it generates are no input of
   the extraction: after it, `status` and `coverage --check` still find the extraction and the proofs
   current. Any other change of the source asks for a new extraction.
 * `--check` rejects stale comments.
-* `--public` requires each claim to reach a public API through its statement or harness.
+* `--public` requires each law to reach a public API through its statement or harness.
   A `[coverage]` table enables this by default. Rustdoc supplies the public API.
 * `--reverse` uses cargo-dylint and the toolchain in `coverage/callgraph/rust-toolchain`
   to report which public functions can reach covered code. Trait dispatch is an upper
@@ -224,55 +224,55 @@ All keys below are optional.
 
 ```toml
 [coverage]
-packages = ["other-library"] # more workspace libraries to document, beside those the claims reach
+packages = ["other-library"] # more workspace libraries to document, beside those the laws reach
 
-[[coverage.refinements]]     # a claim that proves a model to match a public function
-module = "my_crate::formal::claims"
-claim = "check_matches_rules"
-model = "my_crate::formal::environment::rules::check"
+[[coverage.refinements]]     # a law that proves a model to match a public function
+module = "my_crate::lawful::laws"
+law = "check_matches_rules"
+model = "my_crate::lawful::environment::rules::check"
 function = "Scheme::check"
 
 [[coverage.models]]          # the other functions of a model
-module = "my_crate::formal::claims"
+module = "my_crate::lawful::laws"
 tested = [                   # only tests compare them with a public function
-  { model = "my_crate::formal::environment::rules::decode", function = "Scheme::decode" },
+  { model = "my_crate::lawful::environment::rules::decode", function = "Scheme::decode" },
 ]
 unlinked = []                # they stand for no public function
 helpers = []                 # they are a part of a model
 
-[[coverage.exceptions]]      # claims that neither call a public function nor run a proved model
-module = "my_crate::formal::claims"
-claims = ["decode_ignores_order"]
+[[coverage.exceptions]]      # laws that neither call a public function nor run a proved model
+module = "my_crate::lawful::laws"
+laws = ["decode_ignores_order"]
 reason = "why"
 ```
 
-`module` is the full path of a module of claims, and `model` that of a function. `function` is a public
+`module` is the full path of a module of laws, and `model` that of a function. `function` is a public
 function as the report displays it, such as `<Type as Trait>::method`. A refinement must reach
-both functions. Other claims in that module reaching the model function then receive credit for the
-public function through that refinement. Coverage fails if formal code calls a function of a model's
+both functions. Other laws in that module reaching the model function then receive credit for the
+public function through that refinement. Coverage fails if lawful code calls a function of a model's
 file that neither the refinements nor the models list. That a test exists is for a reviewer to
 check.
 
-`--write` ends the doc comment of each claim with two lines:
+`--write` ends the doc comment of each law with two lines:
 
 ```rust
 /// Link to production: `Scheme::check` proved (`check_matches_rules`); `Scheme::decode` TESTED ONLY.
-/// Depends 100% on formal code (statement 4%, assumptions 22%, plumbing 74%) of 681 lines.
+/// Depends 100% on lawful code (statement 4%, assumptions 22%, plumbing 74%) of 681 lines.
 ```
 
-The first says how the claim reaches each public function: it `calls` it, or it runs a model that a
-refinement claim `proved` to match it, that is `TESTED ONLY`, or that is `MODEL ONLY`. The second
-says how much of what the claim runs is formal code, which an auditor reads. A claim about a model
-depends on formal code alone, whether the model is linked to production or not.
+The first says how the law reaches each public function: it `calls` it, or it runs a model that a
+refinement law `proved` to match it, that is `TESTED ONLY`, or that is `MODEL ONLY`. The second
+says how much of what the law runs is lawful code, which an auditor reads. A law about a model
+depends on lawful code alone, whether the model is linked to production or not.
 
 ## Linters
 
 `cargo lawful lint` checks the source, without an extraction or proofs. Name linters to run only those:
 
-* `lint layout` checks that every formal module has the same file layout, that its `cfg` gates name
+* `lint layout` checks that every lawful module has the same file layout, that its `cfg` gates name
   `lawful`, and that `lawful.toml` states what each package's `-abstract-externals` assume. The rules are at
   the top of [`lint/layout.py`](lint/layout.py). It needs no configuration.
-* `lint diff` checks that production code is that of a baseline commit, so that the formal work does not
+* `lint diff` checks that production code is that of a baseline commit, so that the lawful work does not
   change what ships. It ignores comments, formatting, and items that only `cfg(lawful)`, `cfg(test)`
   or an ignored feature compiles. `--report` prints every difference and succeeds. It runs when
   `lawful.toml` has a table `[lint.diff]`, and its clone needs the history of the baseline.
@@ -285,7 +285,7 @@ exempt-crates = ["my-crate"]       # optional: directories of crates that may st
 exempt-files = ["other/src/a.rs"]  # optional
 ```
 
-`lint diff --pr REV` (or `--pr A..B`) is for a branch that holds a pull request beside the formal
+`lint diff --pr REV` (or `--pr A..B`) is for a branch that holds a pull request beside the lawful
 modules: production must then be the baseline's after the changes of the commit `REV`, so that the
 request's own changes are no violation and any other is. It fails if those changes do not apply to
 the baseline; merge upstream and move the baseline then.
@@ -303,7 +303,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.32.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.33.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",
@@ -327,12 +327,12 @@ charon = ["--include=my_dep::parse"]
 aeneas = ["-abstract-externals", "my_dep::digest"]
 features = ["fuzzing"]
 silence-tracing = true          # leave out its log events: an assumption, see below
-[package.my-crate.part.tables]  # claims extracted and proved apart, in the library MyCrateTables
-claims = ["tables::formal::claims"]
+[package.my-crate.part.tables]  # laws extracted and proved apart, in the library MyCrateTables
+laws = ["tables::lawful::laws"]
 charon = ["--inline=my_crate::Index::new"]
 ```
 
-A table `[package.<name>.part.<part>]` takes modules of claims out of the package's extraction, for
+A table `[package.<name>.part.<part>]` takes modules of laws out of the package's extraction, for
 instance because they need an option that would change what the other proofs read. It uses the
 `charon` and `aeneas` of the workspace and its own, not those of the package's table.
 
@@ -365,7 +365,7 @@ Each ⚠️ is an assumption: say in a comment why it holds.
 | `--keep-called-closures` | with the former, the function that defines a closure also calls it | nothing |
 | `--inline-mut=<function>` | with `--inline-mut-closures`, a body is needed to inline it, and should stay opaque elsewhere | nothing |
 | `--inline=<function>` | a function does not extract by itself, but does in its callers | nothing for a function; ⚠️ for a provided method of a trait, that the implementations which override it do the same |
-| `-abstract-externals <function>` (Aeneas) | a law needs an opaque function to return, and its body is too deep to include | ⚠️ it returns on every input, and its result depends only on its arguments |
+| `-abstract-externals <function>` (Aeneas) | a trait law needs an opaque function to return, and its body is too deep to include | ⚠️ it returns on every input, and its result depends only on its arguments |
 
 * **Unmatched.** `extract` reports an `--include` whose pattern names no
   item of the translation, with the items of the same last name: Charon accepts such an option and
@@ -390,23 +390,23 @@ too. [Assumptions](#assumptions) tells how to choose between an include and an a
 ### What cargo lawful derives
 
 * `release`: the build this version of cargo lawful pins (`build-rust-models.local`).
-* `features`: the features named `formal` or `lawful` of the workspace's packages, unless the
+* `features`: the features named `lawful` or `lawful` of the workspace's packages, unless the
   package's table names its own.
 * `crates` of each `[[models]]`: the models of the [model directory](#models-of-dependencies)
   that cover every version of their crate the package uses. cargo lawful pins no models:
   without `[[models]]` or `--models`, it uses none.
 * Where the extraction starts (`--start-from`): the lawful implementations, contracts and modules of
-  claims of the package, and the laws of each trait named `Assumed*` that its claims are generic over,
-  which no claim calls. The trait may be of any package of the workspace.
+  laws of the package, and the trait laws of each trait named `Assumed*` that its laws are generic over,
+  which no law calls. The trait may be of any package of the workspace.
 * The module of each lawful or assumed trait of another crate (`--include`), whose provided methods are the
-  laws, and `--opaque` for each function of `-abstract-externals`.
+  trait laws, and `--opaque` for each function of `-abstract-externals`.
 * The Charon options that make the extraction go through. `extract` repairs each failure of
   Charon, Aeneas, or Lean on the extraction with one option and extracts again, until Lean
   builds the extraction:
 
 | Failure | Option |
 | --- | --- |
-| Anything in a dependency, the first time | `--opaque=<crate>::*`: the laws use most dependencies only through signatures |
+| Anything in a dependency, the first time | `--opaque=<crate>::*`: the trait laws use most dependencies only through signatures |
 | A trait declaration Lean rejects, or a trait whose clauses Charon cannot find | `--hide-traits=<trait>` |
 | Code that reads the fields of an opaque type | `--include=<type>` |
 | An instance defined by a provided method that is opaque (`impl_def: could not resolve recursive fields`) | `--include=<trait>::<method>` |
@@ -452,11 +452,11 @@ description of a few functions of the standard library (`PRIMITIVES` in `drops.p
 
 ### Assumptions
 
-A law that calls an opaque function on some input returns `true` only if that function returns,
-so the assumptions a law needs are the opaque functions it reaches. `init` derives them: Charon
+A trait law that calls an opaque function on some input returns `true` only if that function returns,
+so the assumptions a trait law needs are the opaque functions it reaches. `init` derives them: Charon
 translates the crate with `--monomorphize` from the lawful implementations (the Charon of vicsn's
 `rust-models` branch starts from the methods of a trait implementation in this mode), so that
-each call resolves to the function it runs and only what the laws reach is translated, from an
+each call resolves to the function it runs and only what the trait laws reach is translated, from an
 extraction without the old list. The opaque functions of that translation are the list, less
 those of the standard library and of the modeled crates. The standard library also calls back
 into the crate (`PartialEq::ne` calls `eq`), which a translation that leaves its bodies opaque
@@ -470,14 +470,14 @@ them with their types), and check that it and what it calls read no hidden state
 `Cell`, randomness, time, I/O) and cannot panic on any input, including overflow, indexing and
 `unwrap`.
 
-Every opaque function on the path of a law needs an include or an assumption, and the two pull
+Every opaque function on the path of a trait law needs an include or an assumption, and the two pull
 against each other. An include brings in the body with everything it calls, often more opaque
 functions that need the same choice: the `PartialEq` of Tempo's `BlockBody` compares every
 transaction, so including it would mean extracting keccak and every transaction encoding, and it
-is assumed instead. An assumption makes the proof shallow but the law weaker, and it only says
-that a function returns: a law that depends on what a function computes, such as Tempo's laws
+is assumed instead. An assumption makes the proof shallow but the trait law weaker, and it only says
+that a function returns: a trait law that depends on what a function computes, such as Tempo's trait laws
 on alloy-rlp's header decoding, needs the include, perhaps with a [contract](#contracts) on it.
-So include what a law depends on and what is small to prove, such as an error conversion whose
+So include what a trait law depends on and what is small to prove, such as an error conversion whose
 body is `ok source`; assume what is deep and only has to return.
 
 ### Automation
@@ -497,10 +497,10 @@ goal about the extraction without help:
    it stopped: start the proof by hand from there.
 
 The check accepts Lean's three standard axioms only. `native_decide` and `bv_decide` add one of
-their own: a module that uses them builds, and the check of a law or a claim whose proof depends on
+their own: a module that uses them builds, and the check of a trait law or a law whose proof depends on
 it fails at the end. `prove` warns of each use before it builds.
 
-`extract` tries it on every law and contract of a package without proofs, and keeps what it
+`extract` tries it on every trait law and contract of a package without proofs, and keeps what it
 closes. On the block encoding of Tempo, without hints, it closed 22 of the 75 lemmas of a
 hand-written proof and 77 of its 101 `have` steps; aesop alone closed 11 lemmas, and Duper and
 lean-auto none that it did not. It also proves four contracts there, among them the bounds of
@@ -508,7 +508,7 @@ lean-auto none that it did not. It also proves four contracts there, among them 
 
 ### Contracts
 
-A contract states in Rust what a function the laws call returns, so that the proofs of the laws
+A contract states in Rust what a function the trait laws call returns, so that the proofs of the trait laws
 can rest on it. It is a function of a workspace package whose name starts with `contract_` and
 that returns `bool`: `true` on every input exactly when its property holds. Its body calls the
 function first, after an optional precondition (`if !p { return true; }`):
@@ -530,7 +530,7 @@ tries `lawful_auto` on
 them again and again while it closes more, and after each writes
 `@[step] theorem <contract>.spec : contract_spec% <contract>`: the contract as a step spec of the
 function it calls first, `f xs ⦃ r => k r = ok true ⦄` with the precondition as a hypothesis,
-which `step*` uses in the proofs of the other contracts and of the laws.
+which `step*` uses in the proofs of the other contracts and of the trait laws.
 
 A precondition may be computed by a call, as in `if !is_valid(x) { return true; }`: the spec
 then assumes `is_valid x ⦃ v => v = true ⦄` and is of the first call after it. A contract that
@@ -563,26 +563,26 @@ switches that are on in a loop with an invariant, and `lawful_auto` proves its c
 A prompt for an agent working in the workspace:
 
 ~~~text
-Prove the laws of the Lawful* implementations and the claims of package <package> with cargo
-lawful. Read the README of cargo lawful, the laws, the claims and the code they call in Rust, and
+Prove the trait laws of the Lawful* implementations and the laws of package <package> with cargo
+lawful. Read the README of cargo lawful, the trait laws, the laws and the code they call in Rust, and
 the extraction in target/lawful/gen/<package>.
 
 Run cargo lawful check -p <package> --artifacts <dir>. Without proofs, it writes Holds.lean and
 Contracts.lean in <dir>/<Lib>, with lawful_auto where it closes a goal and skip elsewhere.
 Write the proofs there, in as many files as you like (library <Lib>). Iterate with cargo lawful
 prove -p <package> --artifacts <dir>, or faster on one file with cargo lawful prove -p <package>
---module <File>, which checks no claim. Try lawful_auto on each lemma and have first; then step*, scalar_tac, simp only
+--module <File>, which checks no law. Try lawful_auto on each lemma and have first; then step*, scalar_tac, simp only
 with narrow lemma lists and the .eq_1 unfolding of loop definitions. Name huge instance terms
 with abbrevs. Delegate hard independent lemmas with their statements fixed.
 
 You may change one thing: when a goal is stuck on an opaque constant (FunsExternal.lean,
 TypesExternal.lean) whose body the proof needs, add --include=<path> to charon in lawful.toml and
-run cargo lawful check again. Change nothing else: no Rust code, no law, no -abstract-externals,
-no models, no other option, no sorry, no axiom. If a law or claim needs an opaque function to
+run cargo lawful check again. Change nothing else: no Rust code, no trait law, no -abstract-externals,
+no models, no other option, no sorry, no axiom. If a trait law or law needs an opaque function to
 return and no include helps, stop and report the function.
 
 Done when cargo lawful prove -p <package> --artifacts <dir> reports Proved for every
-implementation and claim. Report the
+implementation and law. Report the
 includes you added and why, the lines of Lean, and what was hard.
 ~~~
 
@@ -643,13 +643,13 @@ several workspaces at once only read the shared packages. `XDG_CACHE_HOME` moves
 
 ## Tests
 
-`tests/aeneas` is a workspace with a parent library, which states the law of `LawfulToggle` and a
-claim, and a child library, which implements the law for `Switch` and states a contract of
-`toggle` and a claim compiled only with `cfg(lawful)`, with the Lean proofs in `proofs/`. The
-tests run `cargo lawful` on copies of it: the law and the claims are proved, the implementation
-and the claims are discovered, `--claims-module` moves the claims, `--artifacts` is required, a
-child that breaks the law fails, a false contract or claim fails, and without the proofs
-`lawful_auto` proves the contracts, the law and the claims.
+`tests/aeneas` is a workspace with a parent library, which states the trait law of `LawfulToggle` and a
+law, and a child library, which implements the trait law for `Switch` and states a contract of
+`toggle` and a law compiled only with `cfg(lawful)`, with the Lean proofs in `proofs/`. The
+tests run `cargo lawful` on copies of it: the trait law and the laws are proved, the implementation
+and the laws are discovered, `--laws-module` moves the laws, `--artifacts` is required, a
+child that breaks the trait law fails, a false contract or law fails, and without the proofs
+`lawful_auto` proves the contracts, the trait law and the laws.
 
 ```sh
 python3 -m unittest discover -s tests -v
@@ -663,7 +663,7 @@ installs the tools they need.
 ✅ means the linked workflow documents the feature. ❌ means the workflow omits it or
 the documentation does not establish support. The experimental row shows design goals.
 
-| Tool | Backend | Method specs | Custom trait laws | Native laws | Law checks | Impl discovery | Program extraction |
+| Tool | Backend | Method specs | Custom trait laws | Native trait laws | Trait law checks | Impl discovery | Program extraction |
 | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **cargo-lawful** | Lean 4 | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | [Creusot][creusot] | Why3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
@@ -681,9 +681,9 @@ the documentation does not establish support. The experimental row shows design 
 - **Method specs** express preconditions, postconditions or refinements on Rust methods.
 - **Custom trait laws** let authors state a property across calls that each implementation
   must prove, such as [toggling twice restores the original value](tests/aeneas/parent/src/lib.rs).
-- **Native laws** let Rust tests run the same law as a predicate.
-- **Law checks** generate proof obligations or test harnesses for the trait's laws on a
-  given implementation. TraitInv checks predefined laws within Kani's bounds.
+- **Native trait laws** let Rust tests run the same trait law as a predicate.
+- **Trait law checks** generate proof obligations or test harnesses for the trait's trait laws on a
+  given implementation. TraitInv checks predefined trait laws within Kani's bounds.
 - **Impl discovery** automatically lists downstream implementations to check. cargo-lawful
   finds explicit, non-blanket `Lawful*` implementations in the selected packages.
 - **Program extraction** translates Rust bodies into definitions in Lean or Rocq.
@@ -702,7 +702,7 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
 [refinedrust]: https://doi.org/10.1145/3839484
 [hax]: https://pereq.dev/hax/manual/
 [keal]: https://github.com/QED-it/keal
-[rocq-of-rust]: https://github.com/formal-land/rocq-of-rust
+[rocq-of-rust]: https://github.com/lawful-land/rocq-of-rust
 
 ## Future work
 
@@ -712,7 +712,7 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
   show them, so each crate proves its own implementations (`cargo lawful check` in
   Commonware).
 * Fewer assumptions: drop from `-abstract-externals` the functions that only calls no input
-  reaches make, and assume of each function that it returns on the inputs the laws give it
+  reaches make, and assume of each function that it returns on the inputs the trait laws give it
   rather than on every input (a change to `#check_lawful`).
 * Invariants and measures computed with arithmetic: `lawful_loop` takes the argument of a marker
   only when it is computed without calls.

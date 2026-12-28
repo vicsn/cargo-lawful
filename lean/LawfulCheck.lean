@@ -15,11 +15,11 @@ import LawfulCheck.Slice
 - `Auto`: `lawful_auto`, which tries to close a goal about extracted code without help.
   Checked.
 - `AutoTest`: tests of `lawful_auto`.
-- `Check`: `#check_lawful` and `lawful%`, `#check_claims` and `claim%`. Trusted.
-- `CheckTest`: tests of `#check_claims`.
+- `Check`: `#check_lawful` and `lawful%`, `#check_laws` and `law%`. Trusted.
+- `CheckTest`: tests of `#check_laws`.
 - `Contract`: contracts, `#check_contracts` and `contract_spec%`. Checked.
 - `ContractTest`: tests of contracts.
-- `Coverage`: `#claim_coverage`, which lists the extracted functions each claim reaches, with
+- `Coverage`: `#law_coverage`, which lists the extracted functions each law reaches, with
   their source lines. It checks nothing.
 - `Prelude`: names the result monad of the pinned Aeneas build. Trusted; every extraction
   includes it.

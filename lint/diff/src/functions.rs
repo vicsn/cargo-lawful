@@ -178,7 +178,7 @@ trait T {
     fn provided(&self) {}
 }
 #[cfg(lawful)]
-mod formal { fn claim() -> bool { true } }
+mod lawful { fn law() -> bool { true } }
 mod inner { pub fn deep() {} }
 ";
         let found: Vec<_> = functions(source)

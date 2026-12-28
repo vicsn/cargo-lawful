@@ -14,19 +14,19 @@ spec = importlib.util.spec_from_loader("cargo_lawful_lint", loader)
 lawful = importlib.util.module_from_spec(spec)
 loader.exec_module(lawful)
 
-GATE = "#[cfg(any(test, lawful))]\nmod formal;\n"
+GATE = "#[cfg(any(test, lawful))]\nmod lawful;\n"
 PRODUCTION = "pub fn f() -> u8 {\n    1\n}\n"
 FILES = {
     "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n',
     "Cargo.lock": 'version = 4\n\n[[package]]\nname = "demo"\nversion = "0.1.0"\n',
     "src/lib.rs": PRODUCTION + GATE,
-    "src/formal.rs": "#![cfg_attr(lawful, allow(dead_code))]\n"
-                     '#[path = "formal/claims.rs"]\nmod claims;\n'
-                     '#[path = "formal/environment.rs"]\nmod environment;\n',
-    "src/formal/claims.rs": '#[path = "claims/inputs.rs"]\nmod inputs;\n',
-    "src/formal/claims/inputs.rs": "",
-    "src/formal/environment.rs": "",
-    "src/formal/README.md": "",
+    "src/lawful.rs": "#![cfg_attr(lawful, allow(dead_code))]\n"
+                     '#[path = "lawful/laws.rs"]\nmod laws;\n'
+                     '#[path = "lawful/environment.rs"]\nmod environment;\n',
+    "src/lawful/laws.rs": '#[path = "laws/inputs.rs"]\nmod inputs;\n',
+    "src/lawful/laws/inputs.rs": "",
+    "src/lawful/environment.rs": "",
+    "src/lawful/README.md": "",
 }
 
 
@@ -66,23 +66,23 @@ class Layout(Workspace):
     def test_a_module_that_follows_the_layout(self):
         code, out = self.lint("layout")
         self.assertEqual(code, 0, out)
-        self.assertIn("1 formal modules follow the layout", out)
+        self.assertIn("1 lawful modules follow the layout", out)
 
     def test_each_rule(self):
         opaque = '[package.demo]\naeneas = ["-abstract-externals", "demo::f"]\n'
         for name, text, error in [
-            ("src/other/formal/claims.rs", "", "no formal.rs beside it"),
-            ("src/other/formal.rs", "", "no formal/ directory beside it"),
-            ("src/formal/proofs.rs", "", "not a role"),
-            ("src/formal/attacker.rs", "", "the attacker belongs in claims/attacker.rs"),
-            ("src/formal/environment_model.rs", "", "move it to environment/model.rs"),
-            ("src/formal/environment/model.rs", "", "not declared by src/formal/environment.rs"),
-            ("src/formal/environment.rs", "mod model;\n", "declares mod model but has no environment/"),
-            ("src/formal/claims.rs", "mod inputs;\n", 'needs #[path = "claims/inputs.rs"]'),
-            ("src/formal/claims/mod.rs", "", "not mod.rs"),
-            ("src/formal/claims/Terms.rs", "", "not snake_case"),
-            ("src/lib.rs", '#[cfg(feature = "fuzz")]\nmod formal;\n', "does not name lawful"),
-            ("src/formal.rs", FILES["src/formal.rs"].split("\n", 1)[1], "needs #![cfg_attr(lawful"),
+            ("src/other/lawful/laws.rs", "", "no lawful.rs beside it"),
+            ("src/other/lawful.rs", "", "no lawful/ directory beside it"),
+            ("src/lawful/proofs.rs", "", "not a role"),
+            ("src/lawful/attacker.rs", "", "the attacker belongs in laws/attacker.rs"),
+            ("src/lawful/environment_model.rs", "", "move it to environment/model.rs"),
+            ("src/lawful/environment/model.rs", "", "not declared by src/lawful/environment.rs"),
+            ("src/lawful/environment.rs", "mod model;\n", "declares mod model but has no environment/"),
+            ("src/lawful/laws.rs", "mod inputs;\n", 'needs #[path = "laws/inputs.rs"]'),
+            ("src/lawful/laws/mod.rs", "", "not mod.rs"),
+            ("src/lawful/laws/Terms.rs", "", "not snake_case"),
+            ("src/lib.rs", '#[cfg(feature = "fuzz")]\nmod lawful;\n', "does not name lawful"),
+            ("src/lawful.rs", FILES["src/lawful.rs"].split("\n", 1)[1], "needs #![cfg_attr(lawful"),
             ("lawful.toml", f'version = "{lawful.VERSION}"\n{opaque}', "no comment states the Assumption"),
         ]:
             with self.subTest(error):
@@ -93,7 +93,7 @@ class Layout(Workspace):
                 self.assertEqual(code, 1)
                 self.assertIn(error, out)
                 path.unlink() if before is None else path.write_text(before)
-                if path.parent.name in ("environment", "formal") and not any(path.parent.iterdir()):
+                if path.parent.name in ("environment", "lawful") and not any(path.parent.iterdir()):
                     path.parent.rmdir()
         self.assertEqual(self.lint("layout")[0], 0)
 
@@ -174,11 +174,11 @@ class Diff(Workspace):
 class Command(Workspace):
     def test_all_linters_that_are_configured(self):
         self.write("src/lib.rs", FILES["src/lib.rs"].replace("1", "2"))
-        self.write("src/formal/proofs.rs", "")
+        self.write("src/lawful/proofs.rs", "")
         code, out = self.lint()
         self.assertEqual(code, 1)
         self.assertIn("lint layout diff failed", out)
-        (self.root / "src/formal/proofs.rs").unlink()
+        (self.root / "src/lawful/proofs.rs").unlink()
         self.write("lawful.toml", f'version = "{lawful.VERSION}"\n')
         self.assertEqual(self.lint()[0], 0)
         self.assertIn("needs a table [lint.diff]", self.lint("diff")[1])
@@ -194,8 +194,8 @@ class Config(Workspace):
         for text in ['backend = "anneal"\n', "[lint.diff]\n", "[lint.diff]\nbaseline = 1\n", "[lint.other]\n",
                      '[lint.diff]\nbaseline = "a"\nexempt = []\n',
                      '[lint.diff]\nbaseline = "a"\nexempt-files = "b"\n',
-                     '[coverage]\nexceptions = "formal/exceptions.txt"\n',
-                     '[[coverage.exceptions]]\nmodule = "m"\nclaims = ["c"]\n',
+                     '[coverage]\nexceptions = "lawful/exceptions.txt"\n',
+                     '[[coverage.exceptions]]\nmodule = "m"\nlaws = ["c"]\n',
                      '[[coverage.models]]\nmodule = "m"\ntested = ["f"]\n']:
             with self.subTest(text), self.assertRaises(ValueError):
                 self.config(text)

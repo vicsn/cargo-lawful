@@ -1,4 +1,4 @@
-//! Writes the call graph of a crate, from its MIR, for the claim coverage report.
+//! Writes the call graph of a crate, from its MIR, for the law coverage report.
 //!
 //! For every function, method, closure and coroutine body of the crate, records its span and the
 //! functions it may call or create: every function item its MIR names (calls, and functions
@@ -10,7 +10,7 @@
 //! implementations of foreign traits, such as `Iterator` or the codec's `Write`. Calls inside
 //! other crates' functions are not followed either.
 //!
-//! The graph is written as JSON to `$CLAIM_CALLGRAPH_OUT/<crate>.json`. The lint reports
+//! The graph is written as JSON to `$LAW_CALLGRAPH_OUT/<crate>.json`. The lint reports
 //! nothing.
 
 #![feature(rustc_private)]
@@ -36,15 +36,15 @@ use std::collections::HashMap;
 dylint_linting::declare_late_lint! {
     /// ### What it does
     ///
-    /// Writes the crate's call graph to `$CLAIM_CALLGRAPH_OUT/<crate>.json` when that
+    /// Writes the crate's call graph to `$LAW_CALLGRAPH_OUT/<crate>.json` when that
     /// variable is set. It reports nothing.
     ///
     /// ### Why is this bad?
     ///
-    /// Nothing is bad: the graph feeds the claim coverage report.
-    pub CLAIM_CALLGRAPH,
+    /// Nothing is bad: the graph feeds the law coverage report.
+    pub LAW_CALLGRAPH,
     Warn,
-    "writes the call graph for the claim coverage report"
+    "writes the call graph for the law coverage report"
 }
 
 /// The nodes of the graph, numbered in the order they are first seen.
@@ -141,9 +141,9 @@ impl<'tcx> Visitor<'tcx> for Callees<'_, 'tcx> {
     }
 }
 
-impl<'tcx> LateLintPass<'tcx> for ClaimCallgraph {
+impl<'tcx> LateLintPass<'tcx> for LawCallgraph {
     fn check_crate_post(&mut self, cx: &LateContext<'tcx>) {
-        let Ok(dir) = std::env::var("CLAIM_CALLGRAPH_OUT") else {
+        let Ok(dir) = std::env::var("LAW_CALLGRAPH_OUT") else {
             return;
         };
         let tcx = cx.tcx;

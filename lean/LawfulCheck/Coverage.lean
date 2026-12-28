@@ -1,10 +1,10 @@
 import Lean
 
-/-! # Which extracted functions the claims of a module reach
+/-! # Which extracted functions the laws of a module reach
 
-`#claim_coverage ns` prints, for every claim of the Rust module `ns` (each definition directly in
-the namespace), the claim itself and every extracted function (or constant) that the claim calls,
-directly or through other extracted functions, one per line as tab-separated fields: the claim, the Lean name, the Rust
+`#law_coverage ns` prints, for every law of the Rust module `ns` (each definition directly in
+the namespace), the law itself and every extracted function (or constant) that the law calls,
+directly or through other extracted functions, one per line as tab-separated fields: the law, the Lean name, the Rust
 path and the source file and lines that Aeneas records in the function's doc comment, and the
 Lean names of the printed constants that its body uses directly, space-separated. A constant that
 is not printed (such as the auxiliary definition of a block of mutually recursive definitions) is
@@ -18,7 +18,7 @@ is not part of the trusted base.
 
 open Lean Elab Command
 
-namespace ClaimCoverage
+namespace LawCoverage
 
 /-- The constants that the definition `c` uses, or none if `c` is not a definition. -/
 def uses (env : Environment) (c : Name) : Array Name :=
@@ -46,11 +46,11 @@ def projections (env : Environment) (root : Name) : NameMap (Array Name) :=
       else acc
     | _ => acc
 
-/-- Every constant under `root` that `claim` reaches through definition bodies, itself excluded. -/
-partial def reach (env : Environment) (blocks : NameMap (Array Name)) (root claim : Name) :
+/-- Every constant under `root` that `law` reaches through definition bodies, itself excluded. -/
+partial def reach (env : Environment) (blocks : NameMap (Array Name)) (root law : Name) :
     Array Name := Id.run do
-  let mut seen : NameSet := NameSet.empty.insert claim
-  let mut stack := #[claim]
+  let mut seen : NameSet := NameSet.empty.insert law
+  let mut stack := #[law]
   let mut out := #[]
   while h : stack.size > 0 do
     let c := stack[stack.size - 1]
@@ -94,20 +94,20 @@ def location (doc : String) : Option String := do
   let stop := ((lines.splitOn "-").getD 1 "").splitOn ":" |>.headD ""
   return s!"{path}\t{file}\t{start}\t{stop}"
 
-elab "#claim_coverage " ns:ident : command => do
+elab "#law_coverage " ns:ident : command => do
   let ns := ns.getId
   let env ← getEnv
   let root := ns.getRoot
-  let claims := env.constants.fold (init := #[]) fun acc n info =>
+  let laws := env.constants.fold (init := #[]) fun acc n info =>
     match info with
     | .defnInfo _ => if n.getPrefix == ns then acc.push n else acc
     | _ => acc
-  let claims := claims.qsort (·.toString < ·.toString)
+  let laws := laws.qsort (·.toString < ·.toString)
   let blocks := projections env root
-  for claim in claims do
+  for law in laws do
     let mut rows := #[]
     let mut located := NameSet.empty
-    for c in #[claim] ++ (reach env blocks root claim).qsort (·.toString < ·.toString) do
+    for c in #[law] ++ (reach env blocks root law).qsort (·.toString < ·.toString) do
       let some (.defnInfo _) := env.find? c | continue
       let some doc ← findDocString? env c | continue
       let some loc := location doc | continue
@@ -115,7 +115,7 @@ elab "#claim_coverage " ns:ident : command => do
       located := located.insert c
     for (c, loc) in rows do
       let calls := " ".intercalate ((direct env root located c).map toString).toList
-      IO.println s!"{claim.getString!}\t{c}\t{loc}\t{calls}"
-  logInfo m!"{claims.size} claims of {ns}"
+      IO.println s!"{law.getString!}\t{c}\t{loc}\t{calls}"
+  logInfo m!"{laws.size} laws of {ns}"
 
-end ClaimCoverage
+end LawCoverage

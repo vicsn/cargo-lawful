@@ -3,7 +3,7 @@ name = "lawful-diff"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "Fails when the production code of a workspace differs from a baseline, ignoring formal-only items."
+description = "Fails when the production code of a workspace differs from a baseline, ignoring lawful-only items."
 
 [workspace]
 

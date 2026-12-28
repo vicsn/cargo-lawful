@@ -2,10 +2,10 @@ import Aeneas
 import Lean.Elab.Command
 import Lean.Util.CollectAxioms
 
-/-! # Checking the claims of a Rust module and the laws of trait implementations
+/-! # Checking the laws of a Rust module and the trait laws of trait implementations
 
-Trusted, and independent of the code under proof. A claim is a Rust function that returns
-`bool`, extracted by Aeneas to a definition returning `Result Bool`. `#check_claims ns` fails
+Trusted, and independent of the code under proof. A law is a Rust function that returns
+`bool`, extracted by Aeneas to a definition returning `Result Bool`. `#check_laws ns` fails
 unless every constant directly in the namespace `ns`, which is every function of the Rust module
 `ns`, is such a definition `c` with a theorem `c.holds` that depends only on Lean's standard
 axioms and states exactly:
@@ -19,50 +19,50 @@ loop. Each is stated as the spec `∀ x, f x ⦃ _ => True ⦄`, which holds exa
 `ok`, so that Aeneas's `step*` can use it. They include the fields of a field that is itself a structure, which is how an
 implementation carries those of its parent and associated traits. A field this check does not
 recognise as a function into `Result` only drops a hypothesis, which makes the statement
-stronger. `claim% c` writes the statement for a `holds` theorem; the check computes it again, so
-`claim%` need not be trusted.
+stronger. `law% c` writes the statement for a `holds` theorem; the check computes it again, so
+`law%` need not be trusted.
 
 ## Assumed traits
 
 That every function of an implementation returns on every input is often false: a function may panic
-outside its domain, and a claim about every such implementation then says nothing of the real one.
-A trait whose name starts with `Assumed` states instead what the claims assume. For an argument that
-implements it, the hypotheses are its laws (defined below) and that its constants and those of its
+outside its domain, and a law about every such implementation then says nothing of the real one.
+A trait whose name starts with `Assumed` states instead what the laws assume. For an argument that
+implements it, the hypotheses are its trait laws (defined below) and that its constants and those of its
 parent and associated traits return, as a Rust constant that panics does not compile. They grant nothing
 else about its functions, or about those of the traits it requires:
 
-> For each law `law` of the assumed trait `T` and all arguments of the law, under the hypotheses for
+> For each trait law `law` of the assumed trait `T` and all arguments of the trait law, under the hypotheses for
 > those among them whose type is a structure: `T.law.default` applied to the implementation and the
 > arguments returns `ok true`.
 
-Nothing here checks that an implementation satisfies the laws: a claim about it should say so.
+Nothing here checks that an implementation satisfies the trait laws: a law about it should say so.
 
-## Laws of trait implementations
+## Trait laws of trait implementations
 
 A lawful trait is a Rust trait whose name starts with `Lawful`, extracted to a structure. Its
-laws are its provided methods that return `bool` and that no other provided method of a lawful
+trait laws are its provided methods that return `bool` and that no other provided method of a lawful
 trait calls: Aeneas extracts the body of the provided
 method `law` of the trait `T` to `T.law.default`, which takes the implementation, and every
 implementation to a definition of the structure. A required method has no such default and is
-not a law. A provided method that another one calls is a term of that law, not a law: an
-implementation may override it, and the law's theorem is then about the override. `#check_lawful ns` fails unless some definition under the namespace `ns` implements
-a lawful trait, and every such definition `inst`, for every law of its trait, leaves the law's
+not a trait law. A provided method that another one calls is a term of that trait law, not a trait law: an
+implementation may override it, and the trait law's theorem is then about the override. `#check_lawful ns` fails unless some definition under the namespace `ns` implements
+a lawful trait, and every such definition `inst`, for every trait law of its trait, leaves the trait law's
 field at its default and has a theorem `inst.law.holds` that depends only on Lean's standard
 axioms and states exactly:
 
-> For all parameters of `inst` and all arguments of the law, under the hypotheses above for
+> For all parameters of `inst` and all arguments of the trait law, under the hypotheses above for
 > those among them whose type is a structure: `T.law.default` applied to `inst` and the
 > arguments returns `ok true`.
 
-An implementation that overrides a law is rejected, since its theorem would no longer be about
-the law of the trait. A definition counts as an implementation if its type ends in the trait's
-structure, so one written in Lean must also satisfy the laws. `lawful% inst law` writes the
+An implementation that overrides a trait law is rejected, since its theorem would no longer be about
+the trait law of the trait. A definition counts as an implementation if its type ends in the trait's
+structure, so one written in Lean must also satisfy the trait laws. `lawful% inst law` writes the
 statement; the check computes it again.
 -/
 
 open Lean Meta Elab Term Command
 
-namespace ClaimCheck
+namespace LawCheck
 
 /-- `α` if `ty` is `Result α`, unfolding reducible definitions such as `RustM`. -/
 def resultOf? (ty : Expr) : MetaM (Option Expr) := do
@@ -83,21 +83,21 @@ def isAssumedName (env : Environment) (T : Name) : Bool := hasPrefix env "Assume
 
 /-- Whether the default of another provided method of a lawful or an assumed trait calls the method
 `law` of the trait `T`. -/
-def isCalled (env : Environment) (T law : Name) : Bool :=
+def isCalled (env : Environment) (T trait_law : Name) : Bool :=
   env.constants.fold (init := false) fun acc n info =>
     acc || match n with
       | .str (.str U other) "default" =>
-        (U != T || other != law.toString) && (isLawfulName env U || isAssumedName env U)
-          && info.value?.any (·.getUsedConstantsAsSet.contains (T ++ law))
+        (U != T || other != trait_law.toString) && (isLawfulName env U || isAssumedName env U)
+          && info.value?.any (·.getUsedConstantsAsSet.contains (T ++ trait_law))
       | _ => false
 
-/-- The laws of the trait `T`: its methods that have a default `T.law.default` returning
+/-- The trait laws of the trait `T`: its methods that have a default `T.law.default` returning
 `Result Bool`, and that the default of no other method of such a trait calls. -/
-def laws (T : Name) : MetaM (Array Name) := do
+def trait_laws (T : Name) : MetaM (Array Name) := do
   let env ← getEnv
-  (getStructureFields env T).filterM fun law => do
-    let some default := env.find? (T ++ law ++ `default) | return false
-    if isCalled env T law then return false
+  (getStructureFields env T).filterM fun trait_law => do
+    let some default := env.find? (T ++ trait_law ++ `default) | return false
+    if isCalled env T trait_law then return false
     forallTelescope default.type fun _ body =>
       return (← resultOf? body) == some (Lean.mkConst ``Bool)
 
@@ -107,7 +107,7 @@ mutual
 `Result`, the hypothesis that it returns `ok` on every input, stated as the spec
 `∀ inputs, f inputs ⦃ _ => True ⦄`, and the same for each field that is itself a structure (the
 implementation of a parent or associated trait). With `constants`, only for the fields without
-inputs. If the structure is an assumed trait, its laws instead, and its constants. -/
+inputs. If the structure is an assumed trait, its trait laws instead, and its constants. -/
 partial def returns (x : Expr) (constants := false) : MetaM (Array Expr) := do
   let .const S _ := (← whnfR (← inferType x)).getAppFn | return #[]
   let env ← getEnv
@@ -127,8 +127,8 @@ partial def returns (x : Expr) (constants := false) : MetaM (Array Expr) := do
     | some none => pure ()
     | none => hyps := hyps ++ (← returns f (constants || assumed))
   if assumed && !constants then
-    for law in ← laws S do
-      let run ← mkAppM (S ++ law ++ `default) #[x]
+    for trait_law in ← trait_laws S do
+      let run ← mkAppM (S ++ trait_law ++ `default) #[x]
       hyps := hyps.push (← forallTelescope (← inferType run) fun args _ =>
         holdsFor args (mkAppN run args))
   return hyps
@@ -142,26 +142,26 @@ partial def holdsFor (args : Array Expr) (run : Expr) : MetaM Expr := do
 
 end
 
-/-- The statement of the claim `c`, over the universe parameters of `c`. -/
+/-- The statement of the law `c`, over the universe parameters of `c`. -/
 def statement (c : Name) : MetaM Expr := do
   let info ← getConstInfo c
   forallTelescope info.type fun args body => do
     unless (← resultOf? body) == some (Lean.mkConst ``Bool) do
-      throwError "claim {c} does not return `Result Bool`"
+      throwError "law {c} does not return `Result Bool`"
     holdsFor args (mkAppN (mkConst c (info.levelParams.map mkLevelParam)) args)
 
-/-- `claim% c`: the statement of the claim `c`, for writing its `holds` theorem. -/
-elab "claim% " c:ident : term => do
+/-- `law% c`: the statement of the law `c`, for writing its `holds` theorem. -/
+elab "law% " c:ident : term => do
   let c ← realizeGlobalConstNoOverloadWithInfo c
   let info ← getConstInfo c
   let levels ← info.levelParams.mapM fun _ => mkFreshLevelMVar
   return (← statement c).instantiateLevelParams info.levelParams levels
 
 /-- The ways to read the universe parameters `ours` of a theorem as the parameters `theirs` of its
-claim, one to one: by position, and by name when `ours` names the same parameters. Lean names the
-universes of a theorem stated with `claim%` in the order they occur in the statement, while a
-claim with ten or more lists them as `u_1, u_10, u_2, ...`, so neither reading alone always
-applies; either states the claim for every universe. -/
+law, one to one: by position, and by name when `ours` names the same parameters. Lean names the
+universes of a theorem stated with `law%` in the order they occur in the statement, while a
+law with ten or more lists them as `u_1, u_10, u_2, ...`, so neither reading alone always
+applies; either states the law for every universe. -/
 def renamings (ours theirs : List Name) : List (List Level) :=
   let byPosition := theirs.map mkLevelParam
   if ours.all theirs.contains && theirs.all ours.contains then
@@ -186,20 +186,20 @@ def checkHolds (holds : Name) (params : List Name) (expected : Expr) (stated : M
         " (native_decide and bv_decide add it: use decide, or prove the fact by its bits)" else ""
       throwError "{holds} depends on the axiom {ax}{advice}"
 
-/-- `#check_claims ns`: checks every claim of the namespace `ns`, as described above, and lists
+/-- `#check_laws ns`: checks every law of the namespace `ns`, as described above, and lists
 them. -/
-elab "#check_claims " ns:ident : command => do
+elab "#check_laws " ns:ident : command => do
   let ns := ns.getId
   let env ← getEnv
-  let claims := env.constants.fold (init := #[]) fun acc n _ =>
+  let laws := env.constants.fold (init := #[]) fun acc n _ =>
     if n.getPrefix == ns then acc.push n else acc
-  let claims := claims.qsort (·.toString < ·.toString)
-  if claims.isEmpty then throwError "no claims in {ns}"
-  for c in claims do
+  let laws := laws.qsort (·.toString < ·.toString)
+  if laws.isEmpty then throwError "no laws in {ns}"
+  for c in laws do
     let info ← getConstInfo c
-    unless info.isDefinition do throwError "claim {c} is not a definition"
-    checkHolds (c ++ `holds) info.levelParams (← liftTermElabM (statement c)) m!"claim% {c}"
-  logInfo m!"checked the claims {claims.toList.map (·.getString!)}\nof {ns}"
+    unless info.isDefinition do throwError "law {c} is not a definition"
+    checkHolds (c ++ `holds) info.levelParams (← liftTermElabM (statement c)) m!"law% {c}"
+  logInfo m!"checked the laws {laws.toList.map (·.getString!)}\nof {ns}"
 
 /-- The lawful trait that the definition `inst` implements, if any: the structure its type ends
 in, when the last component of that structure's name starts with `Lawful`. Projections of
@@ -213,28 +213,28 @@ def lawfulTrait? (inst : Name) : MetaM (Option Name) := do
     let .str _ last := T | return none
     return if isStructure env T && last.startsWith "Lawful" then some T else none
 
-/-- The statement of the law `law` for the implementation `inst`, over the universe parameters
-of `inst`. Fails if `inst` does not use the trait's default for the law. -/
-def lawStatement (inst law : Name) : MetaM Expr := do
+/-- The statement of the trait law `law` for the implementation `inst`, over the universe parameters
+of `inst`. Fails if `inst` does not use the trait's default for the trait law. -/
+def lawStatement (inst trait_law : Name) : MetaM Expr := do
   let info ← getConstInfo inst
   let some T ← lawfulTrait? inst | throwError "{inst} does not implement a Lawful trait"
-  unless (← laws T).contains law do throwError "{law} is not a law of {T}"
+  unless (← trait_laws T).contains trait_law do throwError "{trait_law} is not a trait law of {T}"
   forallTelescope info.type fun params _ => do
     let impl := mkAppN (mkConst inst (info.levelParams.map mkLevelParam)) params
-    let run ← instantiateMVars (← mkAppM (T ++ law ++ `default) #[impl])
-    unless ← isDefEq (← mkProjection impl law) run do
-      throwError "{inst} overrides the law {law}"
+    let run ← instantiateMVars (← mkAppM (T ++ trait_law ++ `default) #[impl])
+    unless ← isDefEq (← mkProjection impl trait_law) run do
+      throwError "{inst} overrides the trait law {trait_law}"
     forallTelescope (← inferType run) fun args _ => holdsFor (params ++ args) (mkAppN run args)
 
-/-- `lawful% inst law`: the statement of the law `law` for the trait implementation `inst`, for
+/-- `lawful% inst law`: the statement of the trait law `law` for the trait implementation `inst`, for
 writing its `holds` theorem. -/
-elab "lawful% " inst:ident law:ident : term => do
+elab "lawful% " inst:ident trait_law:ident : term => do
   let inst ← realizeGlobalConstNoOverloadWithInfo inst
   let info ← getConstInfo inst
   let levels ← info.levelParams.mapM fun _ => mkFreshLevelMVar
-  return (← lawStatement inst law.getId).instantiateLevelParams info.levelParams levels
+  return (← lawStatement inst trait_law.getId).instantiateLevelParams info.levelParams levels
 
-/-- `#check_lawful ns`: checks every law of every implementation of a lawful trait under the
+/-- `#check_lawful ns`: checks every trait law of every implementation of a lawful trait under the
 namespace `ns`, as described above, and lists them. -/
 elab "#check_lawful " ns:ident : command => do
   let ns := ns.getId
@@ -243,12 +243,12 @@ elab "#check_lawful " ns:ident : command => do
   let mut checked := #[]
   for inst in names.qsort (·.toString < ·.toString) do
     let some T ← liftTermElabM (lawfulTrait? inst) | continue
-    let laws ← liftTermElabM (laws T)
-    for law in laws do
-      checkHolds (inst ++ law ++ `holds) (← getConstInfo inst).levelParams
-        (← liftTermElabM (lawStatement inst law)) m!"lawful% {inst} {law}"
-    checked := checked.push m!"{inst}\n  {laws.toList}"
+    let trait_laws ← liftTermElabM (trait_laws T)
+    for trait_law in trait_laws do
+      checkHolds (inst ++ trait_law ++ `holds) (← getConstInfo inst).levelParams
+        (← liftTermElabM (lawStatement inst trait_law)) m!"lawful% {inst} {trait_law}"
+    checked := checked.push m!"{inst}\n  {trait_laws.toList}"
   if checked.isEmpty then throwError "no implementation of a Lawful trait under {ns}"
-  logInfo (m!"checked the laws of\n" ++ MessageData.joinSep checked.toList "\n")
+  logInfo (m!"checked the trait laws of\n" ++ MessageData.joinSep checked.toList "\n")
 
-end ClaimCheck
+end LawCheck

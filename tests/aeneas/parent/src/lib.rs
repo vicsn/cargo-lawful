@@ -1,11 +1,11 @@
-//! A parent library that states a law for its children to meet.
+//! A parent library that states a trait law for its children to meet.
 
-pub mod formal;
+pub mod lawful;
 
 /// A value with an involution: a toggle that, applied twice, gives back the value.
 ///
-/// The law is the provided method [`LawfulToggle::involutive`]. An implementation supplies
-/// `toggle` and `same` and must not override the law.
+/// The trait law is the provided method [`LawfulToggle::involutive`]. An implementation supplies
+/// `toggle` and `same` and must not override the trait law.
 pub trait LawfulToggle: Copy {
     /// The value toggled.
     fn toggle(self) -> Self;

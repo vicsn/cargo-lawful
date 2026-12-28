@@ -15,13 +15,13 @@ fn contract_toggle(s: Switch) -> bool {
 ```
 
 A contract is a proof obligation, not an assumption: `#check_contracts ns` fails unless every
-contract under `ns` has a theorem `holds` of the statement of a claim (`claim%`), with Lean's standard
+contract under `ns` has a theorem `holds` of the statement of a law (`law%`), with Lean's standard
 axioms. Once proved, `contract_spec% c` states it as a step spec of its first call: if `c args`
 is `do let r ← f xs; k r`, the spec is `f xs ⦃ r => k r = ok true ⦄`, under the same hypotheses.
 A precondition comes first (`if !p { return true; }`) and is one more hypothesis; when it is
 computed by a call `x ← g ys`, the hypothesis is `g ys ⦃ x => p x ⦄` and the spec is of the first
 call after it.
-`cargo lawful` writes it with `@[step]` after each contract, so that the proofs of the laws and of the
+`cargo lawful` writes it with `@[step]` after each contract, so that the proofs of the trait laws and of the
 other contracts step over the call with it.
 -/
 
@@ -87,7 +87,7 @@ theorem eq_of_guard_pos {β : Type _} {m : Result β} {c : β → Prop} [∀ x, 
 
 end LawfulCheck
 
-namespace ClaimCheck
+namespace LawCheck
 
 /-- Whether `n` is a contract: a definition whose last name component starts with `contract_`.
 The loop of a contract, which Aeneas names `<contract>_loop`, is not one. -/
@@ -104,12 +104,12 @@ def contracts (ns : Name) : CommandElabM (Array Name) := do
     if ns.isPrefixOf n && isContract env n then acc.push n else acc
   return cs.qsort (·.toString < ·.toString)
 
-/-- `#check_contracts ns`: every contract under `ns` has a theorem `holds` of `claim%`. -/
+/-- `#check_contracts ns`: every contract under `ns` has a theorem `holds` of `law%`. -/
 elab "#check_contracts " ns:ident : command => do
   let cs ← contracts ns.getId
   for c in cs do
     let info ← getConstInfo c
-    checkHolds (c ++ `holds) info.levelParams (← liftTermElabM (statement c)) m!"claim% {c}"
+    checkHolds (c ++ `holds) info.levelParams (← liftTermElabM (statement c)) m!"law% {c}"
   logInfo m!"checked the contracts {cs.toList.map (·.toString)}"
 
 /-- The first call and the rest of a program `do let r ← m; k r`. -/
@@ -179,7 +179,7 @@ elab "#lawful_contracts " ns:ident : command => do
     entries := entries.push <| Json.mkObj [("contract", toJson c.toString), ("spec", toJson spec)]
   logInfo m!"lawful contracts: {(Json.arr entries).compress}"
 
-end ClaimCheck
+end LawCheck
 
 /-- Proves `contract_spec% c` from `c.holds`. -/
 macro "contract_spec_of " h:ident : tactic =>

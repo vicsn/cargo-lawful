@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
-"""Report how much of the code each formal claim runs is formal code and how much is production.
+"""Report how much of the code each lawful law runs is lawful code and how much is production.
 
 Inputs:
-  --claims    TARGET=TSV pairs: the #claim_coverage output of the claims module TARGET, which lists
-              every extracted function each claim reaches, the claim itself included
+  --laws    TARGET=TSV pairs: the #law_coverage output of the laws module TARGET, which lists
+              every extracted function each law reaches, the law itself included
 
-A claim runs the source lines of every function it reaches. A line is formal if it lies in a
-formal module (formal.rs or formal/), which an auditor reads rather than Lean proves about, and
-production otherwise. A claim about a model runs formal code alone; public.py says how the model is
-linked to production. Formal lines are split by the role of their file:
-  statement   claims.rs and the rest of claims/ (inputs, terms): what the claim says
-  attacker    claims/attacker.rs: what the adversary controls
+A law runs the source lines of every function it reaches. A line is lawful if it lies in a
+lawful module (lawful.rs or lawful/), which an auditor reads rather than Lean proves about, and
+production otherwise. A law about a model runs lawful code alone; public.py says how the model is
+linked to production. Lawful lines are split by the role of their file:
+  statement   laws.rs and the rest of laws/ (inputs, terms): what the law says
+  attacker    laws/attacker.rs: what the adversary controls
   model       environment/model and the shared hash model: what production does not compute
   harness     environment/harness: plumbing that runs production
-  extract     environment/extract: searches whose result the claim checks
-  other       any other file of a formal module
+  extract     environment/extract: searches whose result the law checks
+  other       any other file of a lawful module
 The doc line groups them as statement, assumptions (attacker and model) and plumbing (harness,
-extract and other), each a share of all the lines the claim runs. Lines outside the repository (Rust's core library, which Aeneas extracts
-from /rustc) count as neither. Lines are counted once per claim, so a loop that Aeneas extracts
+extract and other), each a share of all the lines the law runs. Lines outside the repository (Rust's core library, which Aeneas extracts
+from /rustc) count as neither. Lines are counted once per law, so a loop that Aeneas extracts
 as a function of its own does not count twice.
 
-Without a flag the script prints one row per claim. With --write it sets the last line of each
-claim's doc comment to the percentage of formal lines; with --check it fails if any such line
+Without a flag the script prints one row per law. With --write it sets the last line of each
+law's doc comment to the percentage of lawful lines; with --check it fails if any such line
 is missing or differs.
 """
 
@@ -33,7 +33,7 @@ import sys
 
 ROOT = os.getcwd()
 # "trusted" is the wording of the versions before 0.19.0, which --write replaces.
-MARKER = re.compile(r"^(\s*)/// Depends \d+% on (trusted|formal) code")
+MARKER = re.compile(r"^(\s*)/// Depends \d+% on (trusted|formal|lawful) code")
 ROLES = ("statement", "attacker", "model", "harness", "extract", "other")
 GROUPS = {
     "statement": ("statement",),
@@ -42,17 +42,17 @@ GROUPS = {
 }
 
 
-def is_formal(path):
-    return path.endswith("/formal.rs") or "/formal/" in path
+def is_lawful(path):
+    return path.endswith("/lawful.rs") or "/lawful/" in path
 
 
 def role(path):
-    """The role of a file of a formal module, from its path below formal/."""
-    rest = path.split("/formal/", 1)[1] if "/formal/" in path else ""
-    # The attacker lives in claims/ but is an assumption, not the statement.
-    if rest == "claims/attacker.rs" or rest.startswith("claims/attacker/"):
+    """The role of a file of a lawful module, from its path below lawful/."""
+    rest = path.split("/lawful/", 1)[1] if "/lawful/" in path else ""
+    # The attacker lives in laws/ but is an assumption, not the statement.
+    if rest == "laws/attacker.rs" or rest.startswith("laws/attacker/"):
         return "attacker"
-    if rest == "claims.rs" or rest.startswith("claims/"):
+    if rest == "laws.rs" or rest.startswith("laws/"):
         return "statement"
     if rest == "environment.rs" or rest.startswith("environment/model"):
         return "model"
@@ -72,8 +72,8 @@ def repo_path(target, file):
     return None if path.startswith("..") else path
 
 
-def lines_by_claim(pairs):
-    """For each (claim file, claim), the lines it runs, by file."""
+def lines_by_law(pairs):
+    """For each (law file, law), the lines it runs, by file."""
     spans = collections.defaultdict(lambda: collections.defaultdict(set))
     for pair in pairs:
         target, tsv = pair.split("=", 1)
@@ -82,15 +82,15 @@ def lines_by_claim(pairs):
             fields = row.rstrip("\n").split("\t")
             if len(fields) != 7:
                 continue
-            claim, _, rust, file, lo, hi, _ = fields
+            law, _, rust, file, lo, hi, _ = fields
             path = repo_path(target, file)
-            # #claim_coverage prints each claim before what it reaches.
-            if rust.endswith(f"::claims::{claim}") and path and is_formal(path):
-                key = (path, claim)
+            # #law_coverage prints each law before what it reaches.
+            if rust.endswith(f"::laws::{law}") and path and is_lawful(path):
+                key = (path, law)
                 if key in spans:
-                    sys.exit(f"{claim} of {path} appears twice")
-            if key is None or key[1] != claim:
-                sys.exit(f"{tsv}: a row of {claim} precedes the claim's own row")
+                    sys.exit(f"{law} of {path} appears twice")
+            if key is None or key[1] != law:
+                sys.exit(f"{tsv}: a row of {law} precedes the law's own row")
             spans[key][path].update(range(int(lo), int(hi) + 1))
     return spans
 
@@ -101,7 +101,7 @@ def count(files):
     for path, spans in files.items():
         if path is None:
             lines["outside"] += len(spans)
-        elif is_formal(path):
+        elif is_lawful(path):
             lines[role(path)] += len(spans)
         else:
             lines["production"] += len(spans)
@@ -125,22 +125,22 @@ def doc_line(indent, lines):
     shares = percents([*groups, lines["production"]])
     total = sum(groups) + lines["production"]
     split = ", ".join(f"{name} {p}%" for name, p in zip(GROUPS, shares))
-    return f"{indent}/// Depends {sum(shares[:-1])}% on formal code ({split}) of {total} lines.\n"
+    return f"{indent}/// Depends {sum(shares[:-1])}% on lawful code ({split}) of {total} lines.\n"
 
 
-def update(path, claim, lines, write):
-    """Set the claim's last doc line; returns whether it already held that line."""
+def update(path, law, lines, write):
+    """Set the law's last doc line; returns whether it already held that line."""
     full = os.path.join(ROOT, path)
     text = open(full).readlines()
-    sig = re.compile(rf"^\s*(pub(\([^)]*\))?\s+)?(const\s+)?fn {re.escape(claim)}\b")
+    sig = re.compile(rf"^\s*(pub(\([^)]*\))?\s+)?(const\s+)?fn {re.escape(law)}\b")
     starts = [i for i, line in enumerate(text) if sig.match(line)]
     if len(starts) != 1:
-        sys.exit(f"{path}: expected one definition of {claim}, found {len(starts)}")
+        sys.exit(f"{path}: expected one definition of {law}, found {len(starts)}")
     i = starts[0]
     while i > 0 and text[i - 1].lstrip().startswith("#["):
         i -= 1
     if i == 0 or not text[i - 1].lstrip().startswith("///"):
-        sys.exit(f"{path}: {claim} has no doc comment")
+        sys.exit(f"{path}: {law} has no doc comment")
     indent = re.match(r"^\s*", text[i - 1]).group(0)
     line = doc_line(indent, lines)
     if MARKER.match(text[i - 1]):
@@ -156,32 +156,32 @@ def update(path, claim, lines, write):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--claims", nargs="+", required=True, metavar="TARGET=TSV")
+    parser.add_argument("--laws", nargs="+", required=True, metavar="TARGET=TSV")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--write", action="store_true", help="update the claims' doc comments")
+    mode.add_argument("--write", action="store_true", help="update the laws' doc comments")
     mode.add_argument("--check", action="store_true", help="fail if a doc comment is stale")
     args = parser.parse_args()
 
-    spans = lines_by_claim(args.claims)
+    spans = lines_by_law(args.laws)
     stale = []
     columns = (*ROLES, "production", "outside")
-    print("Source lines each claim runs, by role; % is the formal share of the repository's lines.")
-    print(f"{'claim':<42}" + "".join(f" {c[:10]:>10}" for c in columns) + f" {'%':>6}  file")
+    print("Source lines each law runs, by role; % is the lawful share of the repository's lines.")
+    print(f"{'law':<42}" + "".join(f" {c[:10]:>10}" for c in columns) + f" {'%':>6}  file")
     totals = collections.Counter()
-    for (path, claim), files in sorted(spans.items()):
+    for (path, law), files in sorted(spans.items()):
         lines = count(files)
         totals.update(lines)
         trusted = sum(lines[r] for r in ROLES)
         total = trusted + lines["production"]
         percent = 100 * trusted / total if total else 0
-        print(f"{claim:<42}" + "".join(f" {lines[c]:>10}" for c in columns)
+        print(f"{law:<42}" + "".join(f" {lines[c]:>10}" for c in columns)
               + f" {percent:>5.1f}%  {path}")
         if args.write or args.check:
-            if not update(path, claim, lines, args.write):
-                stale.append(f"{path}: {claim}")
+            if not update(path, law, lines, args.write):
+                stale.append(f"{path}: {law}")
     trusted = sum(totals[r] for r in ROLES)
     total = trusted + totals["production"]
-    print(f"{'all ' + str(len(spans)) + ' claims':<42}" + "".join(f" {totals[c]:>10}" for c in columns)
+    print(f"{'all ' + str(len(spans)) + ' laws':<42}" + "".join(f" {totals[c]:>10}" for c in columns)
           + f" {100 * trusted / total if total else 0:>5.1f}%")
     if stale:
         print(f"{'updated' if args.write else 'stale'} doc comments: {len(stale)}")

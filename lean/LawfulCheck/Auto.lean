@@ -4,7 +4,7 @@ public import Aeneas
 public import LawfulCheck.Result
 public meta import Lean
 
-/-! # Automation for the proofs of the laws
+/-! # Automation for the proofs of the trait laws
 
 Checked, and not trusted: a proof that uses these tactics is checked by Lean like any other.
 
@@ -19,7 +19,7 @@ Checked, and not trusted: a proof that uses these tactics is checked by Lean lik
    extracted function or a model of a Rust function (with the attribute `rust_fun`), on demand.
 3. `lawful_finish` closes each goal left with `scalar_tac`, `simp_all`, `agrind`, `grind` or `aesop`.
 
-It fails if a goal is left. Use it on each law, lemma and `have` before writing a proof by hand.
+It fails if a goal is left. Use it on each trait law, lemma and `have` before writing a proof by hand.
 -/
 
 @[expose] public section
@@ -287,7 +287,7 @@ elab "lawful_bool_cases" : tactic => withMainContext do
 
 /-- Fails with the goal that `lawful_auto` could not close, where its steps stopped. -/
 elab "lawful_stuck" : tactic => withMainContext do
-  throwError "lawful_auto steps through the program and stops at this goal, which none of scalar_tac, simp_all, agrind, grind, aesop and a split on its Booleans closes. Prove it by hand from here: unfold the functions that the claim calls, cases on its input, step*, then the facts that the goal lacks.\n{← getMainGoal}"
+  throwError "lawful_auto steps through the program and stops at this goal, which none of scalar_tac, simp_all, agrind, grind, aesop and a split on its Booleans closes. Prove it by hand from here: unfold the functions that the law calls, cases on its input, step*, then the facts that the goal lacks.\n{← getMainGoal}"
 
 /-- Closes a goal with one of `scalar_tac, `simp_all`, `agrind`, `grind` and `aesop`, which may
 call `scalar_tac` on the goals it splits into. -/

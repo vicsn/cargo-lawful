@@ -16,7 +16,7 @@ def contract_toggle (s : Switch) : Result Bool := do
   let t ← toggle s
   ok (t.on != s.on)
 
-theorem contract_toggle.holds : claim% contract_toggle := by
+theorem contract_toggle.holds : law% contract_toggle := by
   intro s
   unfold contract_toggle toggle
   lawful_auto
@@ -39,7 +39,7 @@ def contract_on (s : Switch) : Result Bool :=
     let t ← toggle s
     ok (!t.on)
 
-theorem contract_on.holds : claim% contract_on := by
+theorem contract_on.holds : law% contract_on := by
   intro s
   unfold contract_on toggle
   lawful_auto
@@ -61,7 +61,7 @@ def contract_guarded (s : Switch) : Result Bool := do
     let t ← toggle s
     ok (!t.on)
 
-theorem contract_guarded.holds : claim% contract_guarded := by
+theorem contract_guarded.holds : law% contract_guarded := by
   intro s
   unfold contract_guarded is_on toggle
   lawful_auto

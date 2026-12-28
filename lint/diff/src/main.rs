@@ -1,8 +1,8 @@
 //! Fails when the production code of a crate differs from a baseline.
 //!
-//! The formal work must not change what ships. This compares every production source file of the
+//! The lawful work must not change what ships. This compares every production source file of the
 //! workspace with the same file at the baseline revision, after [`normalize`] removed the items that
-//! only the formal builds compile (items under `cfg(lawful)`, `cfg(test)` and the ignored
+//! only the lawful builds compile (items under `cfg(lawful)`, `cfg(test)` and the ignored
 //! features), formatting and comments. Visibility changes are not ignored, and are reported apart
 //! from other changes.
 //!
@@ -32,11 +32,11 @@ use std::{
     process::{Command, exit},
 };
 
-/// Path components and file names that are not production code: formal modules, fuzz glue, tests
-/// and benchmarks, all of which sit behind a formal or test cfg on their `mod` declaration.
-const NOT_PRODUCTION_DIRS: &[&str] = &["formal", "fuzz", "test", "tests", "benches"];
+/// Path components and file names that are not production code: lawful modules, fuzz glue, tests
+/// and benchmarks, all of which sit behind a lawful or test cfg on their `mod` declaration.
+const NOT_PRODUCTION_DIRS: &[&str] = &["lawful", "fuzz", "test", "tests", "benches"];
 const NOT_PRODUCTION_FILES: &[&str] = &[
-    "formal.rs",
+    "lawful.rs",
     "fuzz.rs",
     "test.rs",
     "tests.rs",

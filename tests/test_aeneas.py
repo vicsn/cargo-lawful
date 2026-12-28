@@ -1,8 +1,8 @@
 """End-to-end tests of the Charon/Aeneas backend on a parent and a child library.
 
-The parent library (tests/aeneas/parent) states the law of `LawfulToggle` and a claim in its
-module `formal::claims`; the child library (tests/aeneas/child) implements the law for `Switch`
-and states a claim about it, compiled only with `cfg(lawful)`. tests/aeneas/proofs, the
+The parent library (tests/aeneas/parent) states the trait law of `LawfulToggle` and a law in its
+module `lawful::laws`; the child library (tests/aeneas/child) implements the trait law for `Switch`
+and states a law about it, compiled only with `cfg(lawful)`. tests/aeneas/proofs, the
 directory of the proofs (--artifacts), proves them all. Each test runs `cargo lawful check` on a
 copy of that workspace. They need the Charon and Aeneas release named in
 tests/aeneas/lawful.toml and elan; Lake shares the checker's dependencies across runs.
@@ -50,24 +50,24 @@ class AeneasBackend(unittest.TestCase):
             result = lawful(root, "check")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Proved LawfulToggle for child::Switch", result.stderr)
-            self.assertIn("Proved claim parent::formal::claims::flip_twice", result.stderr)
-            self.assertIn("Proved claim child::formal::claims::toggle_flips", result.stderr)
+            self.assertIn("Proved law parent::lawful::laws::flip_twice", result.stderr)
+            self.assertIn("Proved law child::lawful::laws::toggle_flips", result.stderr)
 
-    def test_claim_coverage(self):
+    def test_law_coverage(self):
         with workspace_of(FIXTURE) as root:
-            for action in ("track-claims", "extract"):
+            for action in ("track-laws", "extract"):
                 result = lawful(root, action)
                 self.assertEqual(result.returncode, 0, result.stderr)
             result = lawful(root, "coverage")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("all 2 claims", result.stdout)
+            self.assertIn("all 2 laws", result.stdout)
             result = lawful(root, "coverage", "-p", "parent", "--check")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("stale doc comments", result.stdout)
             result = lawful(root, "coverage", "-p", "parent", "--write")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("/// Depends ", (root / "parent/src/formal/claims.rs").read_text())
-            self.assertNotIn("/// Depends ", (root / "child/src/formal/claims.rs").read_text())
+            self.assertIn("/// Depends ", (root / "parent/src/lawful/laws.rs").read_text())
+            self.assertNotIn("/// Depends ", (root / "child/src/lawful/laws.rs").read_text())
             # The lines that --write generates are no input of the extraction, which is still
             # current. Any other change of the source asks for a new one.
             result = lawful(root, "coverage")
@@ -76,36 +76,36 @@ class AeneasBackend(unittest.TestCase):
                 source.write("// changed\n")
             result = lawful(root, "coverage")
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("rerun track-claims", result.stderr)
+            self.assertIn("rerun track-laws", result.stderr)
 
-    def test_discovers_the_implementation_and_the_claims(self):
+    def test_discovers_the_implementation_and_the_laws(self):
         with workspace_of(FIXTURE) as root:
-            result = lawful(root, "track-claims", "--json")
+            result = lawful(root, "track-laws", "--json")
             self.assertEqual(result.returncode, 0, result.stderr)
             packages = {p["package"]: p for p in json.loads(result.stdout)["packages"]}
             self.assertEqual(packages["parent"]["impls"], [])
-            self.assertEqual(packages["parent"]["claims"],
-                             [dict(module="parent::formal::claims", claims=["flip_twice"],
+            self.assertEqual(packages["parent"]["laws"],
+                             [dict(module="parent::lawful::laws", laws=["flip_twice"],
                                    assumes={})])
             [impl] = packages["child"]["impls"]
             self.assertEqual((impl["trait"], impl["implementation"]),
                              ("parent::LawfulToggle", "child::Switch"))
-            # The child's claims are compiled only with cfg(lawful), which cargo lawful sets.
-            self.assertEqual(packages["child"]["claims"],
-                             [dict(module="child::formal::claims", claims=["toggle_flips"],
+            # The child's laws are compiled only with cfg(lawful), which cargo lawful sets.
+            self.assertEqual(packages["child"]["laws"],
+                             [dict(module="child::lawful::laws", laws=["toggle_flips"],
                                    assumes={})])
 
-    def test_claims_module_names_the_module_of_the_claims(self):
+    def test_laws_module_names_the_module_of_the_laws(self):
         with workspace_of(FIXTURE) as root:
-            result = lawful(root, "track-claims", "--json", "--claims-module", "laws")
+            result = lawful(root, "track-laws", "--json", "--laws-module", "props")
             self.assertEqual(result.returncode, 0, result.stderr)
             packages = {p["package"]: p for p in json.loads(result.stdout)["packages"]}
             self.assertNotIn("parent", packages)
-            self.assertEqual(packages["child"]["claims"], [])
+            self.assertEqual(packages["child"]["laws"], [])
 
     def test_requires_the_directory_of_the_proofs(self):
         with workspace_of(FIXTURE) as root:
-            result = lawful(root, "track-claims", artifacts=False)
+            result = lawful(root, "track-laws", artifacts=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("--artifacts", result.stderr)
 
@@ -117,7 +117,7 @@ class AeneasBackend(unittest.TestCase):
             subprocess.run(["git", "add", "-A"], cwd=root, check=True)
             result = lawful(root, "check", artifacts=False)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("Proved claim child::formal::claims::toggle_flips", result.stderr)
+            self.assertIn("Proved law child::lawful::laws::toggle_flips", result.stderr)
 
     def test_rejects_a_child_that_breaks_the_law(self):
         with workspace_of(FIXTURE) as root:
@@ -138,9 +138,9 @@ class AeneasBackend(unittest.TestCase):
             self.assertIn("0 open contracts", result.stderr)
             self.assertNotIn("open goals in", result.stderr.replace("0 open goals in", ""))
             self.assertIn("Proved LawfulToggle for child::Switch", result.stderr)
-            self.assertIn("Proved claim child::formal::claims::toggle_flips", result.stderr)
-            self.assertIn("Proved claim parent::formal::claims::flip_twice", result.stderr)
-            self.assertIn("theorem flip_twice.holds : claim% flip_twice",
+            self.assertIn("Proved law child::lawful::laws::toggle_flips", result.stderr)
+            self.assertIn("Proved law parent::lawful::laws::flip_twice", result.stderr)
+            self.assertIn("theorem flip_twice.holds : law% flip_twice",
                           (root / "proofs/Parent/Holds.lean").read_text())
             proofs = root / "proofs/Child"
             self.assertIn("lawful_auto", (proofs / "Holds.lean").read_text())
@@ -156,16 +156,16 @@ class AeneasBackend(unittest.TestCase):
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("Contracts.lean", result.stderr)
 
-    def test_rejects_a_false_claim(self):
+    def test_rejects_a_false_law(self):
         with workspace_of(FIXTURE) as root:
-            source = root / "child/src/formal/claims.rs"
+            source = root / "child/src/lawful/laws.rs"
             source.write_text(source.read_text().replace("s.toggle().on != s.on", "s.toggle().on == s.on"))
             subprocess.run(["git", "add", "-A"], cwd=root, check=True)
             result = lawful(root, "check")
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn("Failed claim child::formal::claims::toggle_flips", result.stderr)
+            self.assertIn("Failed law child::lawful::laws::toggle_flips", result.stderr)
 
-    def test_extract_tracks_the_claims_and_one_claim_or_module_is_built(self):
+    def test_extract_tracks_the_laws_and_one_law_or_module_is_built(self):
         with workspace_of(FIXTURE) as root:
             result = lawful(root, "extract")
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -175,12 +175,12 @@ class AeneasBackend(unittest.TestCase):
             self.assertNotIn("Proved", result.stderr)
             result = lawful(root, "status")
             self.assertIn("Proved no", result.stderr)
-            result = lawful(root, "prove", "--claim", "toggle_flips")
+            result = lawful(root, "prove", "--law", "toggle_flips")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("Proved claim child::formal::claims::toggle_flips", result.stderr)
+            self.assertIn("Proved law child::lawful::laws::toggle_flips", result.stderr)
             self.assertNotIn("flip_twice", result.stderr)
-            result = lawful(root, "prove", "--claim", "absent")
-            self.assertIn("no tracked claim absent", result.stderr)
+            result = lawful(root, "prove", "--law", "absent")
+            self.assertIn("no tracked law absent", result.stderr)
             result = lawful(root, "prove", "--part", "absent")
             self.assertIn("no part absent among the tracked parts: none", result.stderr)
 
@@ -193,7 +193,7 @@ class AeneasBackend(unittest.TestCase):
             result = lawful(root, "check")
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("Failed the extraction of child", result.stderr)
-            self.assertIn("Proved claim parent::formal::claims::flip_twice", result.stderr)
+            self.assertIn("Proved law parent::lawful::laws::flip_twice", result.stderr)
             self.assertIn("the extraction of child failed; the rest is proved", result.stderr)
             self.assertIn("Unmatched --include=parent::absent names no item", result.stderr)
 
@@ -209,7 +209,7 @@ class AeneasBackend(unittest.TestCase):
             source.write_text(text)
             result = lawful(root, "impact", "HEAD", artifacts=False)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("No traces of claims", result.stdout)
+            self.assertIn("No traces of laws", result.stdout)
             self.assertIn("<Switch as LawfulToggle>::toggle  child/src/lib.rs:17-19", result.stdout)
             result = lawful(root, "probe", "child/src/lib.rs:32", artifacts=False)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -225,16 +225,16 @@ class AeneasBackend(unittest.TestCase):
             result = lawful(root, "impact", "HEAD")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertNotIn("matched by name", result.stdout)
-            reached = result.stdout.split("Reached by no claim")[0]
+            reached = result.stdout.split("Reached by no law")[0]
             self.assertIn("<Switch as LawfulToggle>::toggle  child/src/lib.rs:17-19", reached)
-            self.assertIn("1 claim of child::formal::claims runs it: toggle_flips", reached)
+            self.assertIn("1 law of child::lawful::laws runs it: toggle_flips", reached)
             # The lines that coverage --write generates in the doc comments ask for no new
             # extraction, and a later build resolves no dependency again.
-            claims = root / "child/src/formal/claims.rs"
-            before = claims.read_text()
+            laws = root / "child/src/lawful/laws.rs"
+            before = laws.read_text()
             result = lawful(root, "coverage", "--write")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotEqual(claims.read_text(), before)
+            self.assertNotEqual(laws.read_text(), before)
             result = lawful(root, "status")
             self.assertIn("Extracted yes", result.stderr)
             self.assertIn("Proved yes", result.stderr)

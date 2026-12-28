@@ -30,7 +30,7 @@ public theorem get_unchecked_returns (s : Slice U8) (h : 0 < s.length) :
 #guard_msgs in
 #print axioms get_unchecked_returns
 
-/-- A trait implementation whose method the law assumes to return. -/
+/-- A trait implementation whose method the trait law assumes to return. -/
 structure Ext where
   f : Nat → Result Nat
 

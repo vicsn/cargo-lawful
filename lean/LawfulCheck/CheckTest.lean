@@ -1,9 +1,9 @@
 import LawfulCheck.Check
 import LawfulCheck.Result
 
-/-! # Tests of `#check_claims`
+/-! # Tests of `#check_laws`
 
-A claim whose trait implementation requires another gets the hypotheses of both, and a `holds`
+A law whose trait implementation requires another gets the hypotheses of both, and a `holds`
 theorem that assumes more than that fails the check.
 -/
 
@@ -20,51 +20,51 @@ structure Child (α : Type) where
 
 namespace good
 
-def claim {α : Type} (C : Child α) (x : α) : Result Bool := do
+def law {α : Type} (C : Child α) (x : α) : Result Bool := do
   let _ ← C.parentInst.get x
   C.put x
   ok true
 
 /-- The statement grants that the parent's `get` returns, then the child's `put`. -/
-example : (claim% claim) = ∀ {α : Type} (C : Child α) (x : α),
+example : (law% law) = ∀ {α : Type} (C : Child α) (x : α),
     (∀ a, C.parentInst.get a ⦃ _ => True ⦄) → (∀ a, C.put a ⦃ _ => True ⦄) →
-      claim C x = ok true := rfl
+      law C x = ok true := rfl
 
-theorem claim.holds : claim% claim := by
+theorem law.holds : law% law := by
   intro α C x get put
   obtain ⟨b, hb⟩ := (LawfulCheck.exists_ok_iff_spec _).mpr (get x)
   obtain ⟨u, hu⟩ := (LawfulCheck.exists_ok_iff_spec _).mpr (put x)
-  simp [claim, hb, hu]
+  simp [law, hb, hu]
 
 end good
 
 /--
-info: checked the claims [claim]
+info: checked the laws [law]
 of CheckTest.good
 -/
 #guard_msgs in
-#check_claims CheckTest.good
+#check_laws CheckTest.good
 
 namespace bogus
 
 /-- Returns what the parent's `get` returns, which may be `false`. -/
-def claim {α : Type} (C : Child α) (x : α) : Result Bool :=
+def law {α : Type} (C : Child α) (x : α) : Result Bool :=
   C.parentInst.get x
 
 /-- Proved only under the extra hypothesis that `get` returns `true`. -/
-theorem claim.holds : ∀ {α : Type} (C : Child α) (x : α),
+theorem law.holds : ∀ {α : Type} (C : Child α) (x : α),
     (∀ a, C.parentInst.get a = ok true) → (∀ a, C.put a ⦃ _ => True ⦄) →
-      claim C x = ok true := by
+      law C x = ok true := by
   intro α C x get _
   exact get x
 
 end bogus
 
-/-- error: CheckTest.bogus.claim.holds does not state `claim% CheckTest.bogus.claim` -/
+/-- error: CheckTest.bogus.law.holds does not state `law% CheckTest.bogus.law` -/
 #guard_msgs in
-#check_claims CheckTest.bogus
+#check_laws CheckTest.bogus
 
-/-- A trait whose `half` panics on an odd number, and what the claims assume of it. -/
+/-- A trait whose `half` panics on an odd number, and what the laws assume of it. -/
 structure AssumedHalves (α : Type) where
   parentInst : Parent α
   LIMIT : Result Nat
@@ -81,25 +81,25 @@ def AssumedHalves.halves.default {α : Type} (H : AssumedHalves α) (x : α) : R
 
 namespace assumed
 
-def claim {α : Type} (H : AssumedHalves α) (x : α) : Result Bool :=
+def law {α : Type} (H : AssumedHalves α) (x : α) : Result Bool :=
   AssumedHalves.halves.default H x
 
-/-- The statement grants the constant and the law, and not that `half`, `even` or `get` returns. -/
-example : (claim% claim) = ∀ {α : Type} (H : AssumedHalves α) (x : α),
+/-- The statement grants the constant and the trait law, and not that `half`, `even` or `get` returns. -/
+example : (law% law) = ∀ {α : Type} (H : AssumedHalves α) (x : α),
     H.LIMIT ⦃ _ => True ⦄ → (∀ x, AssumedHalves.halves.default H x = ok true) →
-      claim H x = ok true := rfl
+      law H x = ok true := rfl
 
-theorem claim.holds : claim% claim := by
-  intro α H x _ law
-  exact law x
+theorem law.holds : law% law := by
+  intro α H x _ trait_law
+  exact trait_law x
 
 end assumed
 
 /--
-info: checked the claims [claim]
+info: checked the laws [law]
 of CheckTest.assumed
 -/
 #guard_msgs in
-#check_claims CheckTest.assumed
+#check_laws CheckTest.assumed
 
 end CheckTest

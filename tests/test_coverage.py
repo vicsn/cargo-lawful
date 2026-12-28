@@ -1,4 +1,4 @@
-"""How coverage/public.py links claims to production, on a traced workspace made of text files."""
+"""How coverage/public.py links laws to production, on a traced workspace made of text files."""
 
 import json
 from pathlib import Path
@@ -8,12 +8,12 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parent.parent / "coverage/public.py"
-TARGET = "demo::formal::claims"
-RULES = "demo::formal::environment::rules::"
-CLAIMS = "src/formal/claims.rs"
-RULES_RS = "src/formal/environment/rules.rs"
+TARGET = "demo::lawful::laws"
+RULES = "demo::lawful::environment::rules::"
+LAWS = "src/lawful/laws.rs"
+RULES_RS = "src/lawful/environment/rules.rs"
 
-# Each claim, with the functions that it and they call.
+# Each law, with the functions that it and they call.
 CALLS = {
     "matches": ["check", "rules::check"],
     "binds": ["rules::check"],
@@ -36,10 +36,10 @@ def rustdoc():
 
 
 def trace(calls):
-    """The output of #claim_coverage for `calls`."""
+    """The output of #law_coverage for `calls`."""
     rows = []
-    for claim in (c for c in calls if "::" not in c):
-        seen, stack = [], [claim]
+    for law in (c for c in calls if "::" not in c):
+        seen, stack = [], [law]
         while stack:
             function = stack.pop()
             if function in seen:
@@ -50,8 +50,8 @@ def trace(calls):
             rust, file, line = (
                 (RULES + function[7:], RULES_RS, 1) if function.startswith("rules::")
                 else (f"demo::{function}", "src/lib.rs", 1) if function == "check"
-                else (f"{TARGET}::{function}", CLAIMS, 1))
-            rows.append("\t".join([claim, function, rust, file, str(line), str(line),
+                else (f"{TARGET}::{function}", LAWS, 1))
+            rows.append("\t".join([law, function, rust, file, str(line), str(line),
                                    " ".join(calls.get(function, []))]))
     return "\n".join(rows) + "\n"
 
@@ -61,9 +61,9 @@ class Links(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        (self.root / "src/formal").mkdir(parents=True)
+        (self.root / "src/lawful").mkdir(parents=True)
         (self.root / "Cargo.toml").write_text('[package]\nname = "demo"\n')
-        (self.root / CLAIMS).write_text("".join(
+        (self.root / LAWS).write_text("".join(
             f"/// **{c}.**\n/// Public entrypoint: none.\n/// Depends 1% on trusted code.\npub fn {c}() -> bool {{\n}}\n"
             for c in CALLS if "::" not in c))
         (self.root / "doc.json").write_text(json.dumps(rustdoc()))
@@ -75,11 +75,11 @@ class Links(unittest.TestCase):
         (self.root / "lawful.toml").write_text(f"""
 [[coverage.exceptions]]
 module = "{TARGET}"
-claims = {json.dumps(self.excused)}
+laws = {json.dumps(self.excused)}
 reason = "the reason"
 [[coverage.refinements]]
 module = "{TARGET}"
-claim = "matches"
+law = "matches"
 model = "{RULES}check"
 function = "check"
 [[coverage.models]]
@@ -90,7 +90,7 @@ helpers = {json.dumps([RULES + m for m in self.helpers])}
 """)
         (self.root / "trace.tsv").write_text(trace(calls))
         result = subprocess.run(
-            [sys.executable, "-I", SCRIPT, "--claims", f"{TARGET}=trace.tsv", "--rustdoc", "doc.json",
+            [sys.executable, "-I", SCRIPT, "--laws", f"{TARGET}=trace.tsv", "--rustdoc", "doc.json",
              "--config", "lawful.toml", *mode],
             cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.stderr, "")
@@ -98,7 +98,7 @@ helpers = {json.dumps([RULES + m for m in self.helpers])}
 
     def links(self):
         prefix = "/// Link to production: "
-        lines = (self.root / CLAIMS).read_text().splitlines()
+        lines = (self.root / LAWS).read_text().splitlines()
         return {lines[i + 2].split()[2][:-2]: line[len(prefix):]
                 for i, line in enumerate(lines) if line.startswith(prefix)}
 
@@ -112,12 +112,12 @@ helpers = {json.dumps([RULES + m for m in self.helpers])}
             "decodes_only": "`decode` TESTED ONLY; no proved link (the reason).",
             "chunk": "calls `check`; `chunk` MODEL ONLY.",
         })
-        self.assertNotIn("Public entrypoint", (self.root / CLAIMS).read_text())
+        self.assertNotIn("Public entrypoint", (self.root / LAWS).read_text())
         self.assertEqual(self.run_script("--check")[0], 0)
 
     def test_a_stale_line_fails(self):
         self.run_script("--write")
-        path = self.root / CLAIMS
+        path = self.root / LAWS
         path.write_text(path.read_text().replace("TESTED ONLY", "proved", 1))
         code, out = self.run_script("--check")
         self.assertEqual(code, 1)
@@ -127,7 +127,7 @@ helpers = {json.dumps([RULES + m for m in self.helpers])}
         self.tested = {}
         code, out = self.run_script()
         self.assertEqual(code, 1)
-        self.assertIn(f"claims run {RULES}decode of a model file", out)
+        self.assertIn(f"laws run {RULES}decode of a model file", out)
 
     def test_a_helper_is_declared_and_not_shown(self):
         calls = {**CALLS, "binds": ["rules::check", "rules::fits"]}
@@ -147,7 +147,7 @@ helpers = {json.dumps([RULES + m for m in self.helpers])}
         good = self.tested
         for tested, helpers, error in [
             ({"encode": "missing"}, [], "stands for missing, which is no public library function"),
-            ({}, ["absent"], "which no claim reaches"),
+            ({}, ["absent"], "which no law reaches"),
             ({"check": "check"}, [], "both a refinement bridge and in coverage.models"),
         ]:
             self.tested, self.helpers = {**good, **tested}, helpers

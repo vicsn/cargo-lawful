@@ -18,7 +18,7 @@ spec = importlib.util.spec_from_loader("cargo_lawful_impact", loader)
 lawful = importlib.util.module_from_spec(spec)
 loader.exec_module(lawful)
 
-CLAIMS = "demo::formal::claims"
+LAWS = "demo::lawful::laws"
 BASE = """\
 pub struct Store;
 
@@ -74,9 +74,9 @@ BROKEN = {
     "Cargo.lock": 'version = 4\n\n[[package]]\nname = "broken"\nversion = "0.1.0"\n\n'
                   '[[package]]\nname = "demo"\nversion = "0.1.0"\n',
     "demo/Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
-    "demo/src/lib.rs": "pub mod formal;\n",
-    "demo/src/formal.rs": "pub mod claims;\n",
-    "demo/src/formal/claims.rs": "pub fn holds() -> bool {\n    true\n}\n",
+    "demo/src/lib.rs": "pub mod lawful;\n",
+    "demo/src/lawful.rs": "pub mod laws;\n",
+    "demo/src/lawful/laws.rs": "pub fn holds() -> bool {\n    true\n}\n",
     "broken/Cargo.toml": '[package]\nname = "broken"\nversion = "0.1.0"\nedition = "2021"\n',
     "broken/src/lib.rs": '#[cfg(lawful)]\ncompile_error!("not with cfg(lawful)");\n',
     "lawful.toml": 'version = "{version}"\nartifacts = "../proofs"\n',
@@ -86,13 +86,13 @@ FILES = {
     "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n',
     "Cargo.lock": 'version = 4\n\n[[package]]\nname = "demo"\nversion = "0.1.0"\n',
     "src/lib.rs": BASE,
-    "src/formal/claims.rs": "",
+    "src/lawful/laws.rs": "",
     ".gitignore": "target\n",
 }
 
 
-def row(claim, rust, file, start, stop):
-    return "\t".join([claim, rust.replace("::", "."), rust, file, str(start), str(stop), ""]) + "\n"
+def row(law, rust, file, start, stop):
+    return "\t".join([law, rust.replace("::", "."), rust, file, str(start), str(stop), ""]) + "\n"
 
 
 class Workspace(unittest.TestCase):
@@ -105,7 +105,7 @@ class Workspace(unittest.TestCase):
             self.write(name, text)
         self.base = self.commit("base")
         self.write("src/lib.rs", HEAD)
-        self.write("src/formal/claims.rs", "// changed\n")
+        self.write("src/lawful/laws.rs", "// changed\n")
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True).stdout
@@ -123,20 +123,20 @@ class Workspace(unittest.TestCase):
 
 class Impact(Workspace):
     def traces(self):
-        """What cargo lawful coverage leaves: the claim matches runs check, and binds runs a model
+        """What cargo lawful coverage leaves: the law matches runs check, and binds runs a model
         that matches proves to do what check does."""
         coverage = self.root / "target/lawful/coverage"
         coverage.mkdir(parents=True)
         (self.root / "target/lawful/.cargo-lawful").touch()
-        (coverage / "demo.formal.claims.tsv").write_text(
-            row("matches", f"{CLAIMS}::matches", "src/formal/claims.rs", 1, 2)
+        (coverage / "demo.lawful.laws.tsv").write_text(
+            row("matches", f"{LAWS}::matches", "src/lawful/laws.rs", 1, 2)
             + row("matches", "demo::{demo::Store}::check", "src/lib.rs", 4, 7))
         (coverage / "public.tsv").write_text(
-            f"{CLAIMS}\tmatches\tcalls `Store::check`\n"
-            f"{CLAIMS}\tbinds\t`Store::check` proved (`matches`); `Store::decode` TESTED ONLY\n")
+            f"{LAWS}\tmatches\tcalls `Store::check`\n"
+            f"{LAWS}\tbinds\t`Store::check` proved (`matches`); `Store::decode` TESTED ONLY\n")
         self.write("lawful.toml", f'version = "{lawful.VERSION}"\n[[coverage.refinements]]\n'
-                                  f'module = "{CLAIMS}"\nclaim = "matches"\n'
-                                  'model = "demo::formal::environment::rules::check"\nfunction = "Store::check"\n')
+                                  f'module = "{LAWS}"\nlaw = "matches"\n'
+                                  'model = "demo::lawful::environment::rules::check"\nfunction = "Store::check"\n')
 
     def impact(self, *args):
         result = subprocess.run([sys.executable, SCRIPT, "impact", *args], cwd=self.root,
@@ -150,24 +150,24 @@ class Impact(Workspace):
         self.assertEqual(report["traces"], "none")
         self.assertEqual(report["only_comments"], 1)
         self.assertEqual(report["removed"], [])
-        self.assertEqual(report["other_files"], ["src/formal/claims.rs"])
+        self.assertEqual(report["other_files"], ["src/lawful/laws.rs"])
         self.assertEqual([(f["function"], f["lines"], f["is_async"]) for f in report["functions"]],
                          [("Store::check", [4, 7], False), ("Store::decode", [9, 11], False),
                           ("Store::put", [24, 24], True)])
 
-    def test_the_claims_that_reach_them(self):
+    def test_the_laws_that_reach_them(self):
         self.traces()
         code, out = self.impact(self.base)
         self.assertEqual(code, 0, out)
-        reached, unreached = out.split("Reached by no claim")
+        reached, unreached = out.split("Reached by no law")
         self.assertIn("3 production functions differ", reached)
         self.assertIn("(1 more only in comments)", reached)
         self.assertIn("functions are matched by name", reached)
         self.assertIn("Store::check  src/lib.rs:4-7", reached)
-        self.assertIn(f"1 claim of {CLAIMS} runs it: matches", reached)
+        self.assertIn(f"1 law of {LAWS} runs it: matches", reached)
         self.assertIn("1 more rely on it through the refinement matches: binds", reached)
         self.assertIn("Store::decode  src/lib.rs:9-11", unreached)
-        self.assertIn("only tests compare it with the model that 1 claims run: binds", unreached)
+        self.assertIn("only tests compare it with the model that 1 laws run: binds", unreached)
         self.assertIn("Store::put  src/lib.rs:24-24  async", unreached)
         self.assertNotIn("idle", out)
         self.assertNotIn("free", out)
@@ -184,7 +184,7 @@ class Impact(Workspace):
         self.assertEqual(code, 0, out)
         self.assertIn(f"2 production functions differ between {head} and the working tree", out)
         self.assertIn("(1 more only in comments)", out)
-        self.assertIn("No longer there (a claim or a model that named one is out of date): Store::put of src/lib.rs", out)
+        self.assertIn("No longer there (a law or a model that named one is out of date): Store::put of src/lib.rs", out)
 
 
 class Probe(Workspace):
@@ -226,7 +226,7 @@ class Probe(Workspace):
 
 
 class Unselected(unittest.TestCase):
-    """Without -p, a package that names no formal code need not compile with cfg(lawful)."""
+    """Without -p, a package that names no lawful code need not compile with cfg(lawful)."""
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -239,22 +239,22 @@ class Unselected(unittest.TestCase):
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
 
     def track(self, *args):
-        result = subprocess.run([sys.executable, SCRIPT, "track-claims", *args], cwd=self.root,
+        result = subprocess.run([sys.executable, SCRIPT, "track-laws", *args], cwd=self.root,
                                 capture_output=True, text=True)
         return result.returncode, result.stderr
 
-    def test_a_package_without_formal_code_is_skipped_and_reported(self):
+    def test_a_package_without_lawful_code_is_skipped_and_reported(self):
         code, output = self.track()
         self.assertEqual(code, 0, output)
         self.assertIn("Skipped broken", output)
-        self.assertIn("Found claim demo::formal::claims::holds", output)
+        self.assertIn("Found law demo::lawful::laws::holds", output)
 
     def test_a_selected_package_must_compile(self):
         code, output = self.track("-p", "broken")
         self.assertNotEqual(code, 0)
         self.assertIn("not with cfg(lawful)", output)
 
-    def test_a_package_that_names_formal_code_must_compile(self):
+    def test_a_package_that_names_lawful_code_must_compile(self):
         with (self.root / "broken/src/lib.rs").open("a") as source:
             source.write("pub trait LawfulThing {}\n")
         code, output = self.track()
@@ -265,24 +265,24 @@ class Unselected(unittest.TestCase):
 class Stamps(Workspace):
     def test_the_generated_doc_lines_are_no_input_once_written(self):
         out, proofs = self.root / "target/lawful", self.root / "proofs"
-        claims = ("/// States it.\n/// Link to production: calls `Store::check`.\n"
-                  "/// Depends 10% on formal code (statement 10%, assumptions 0%, plumbing 0%) of 9 lines.\n"
+        laws = ("/// States it.\n/// Link to production: calls `Store::check`.\n"
+                  "/// Depends 10% on lawful code (statement 10%, assumptions 0%, plumbing 0%) of 9 lines.\n"
                   "pub fn holds() -> bool {\n    true\n}\n")
-        self.write("src/formal/claims.rs", claims)
+        self.write("src/lawful/laws.rs", laws)
         self.write("lawful.toml", f'version = "{lawful.VERSION}"\n')
         before = lawful.source_inputs(self.root, out, proofs)
         apart = lawful.source_inputs(self.root, out, proofs, generated=False)
         for name in ("manifest.json", "extraction.json"):
             lawful.save(out / name, dict(inputs=dict(source=before, bundle="b")))
         # What coverage --write changes: the two lines.
-        self.write("src/formal/claims.rs", claims.replace("calls", "runs").replace("10%", "20%"))
+        self.write("src/lawful/laws.rs", laws.replace("calls", "runs").replace("10%", "20%"))
         lawful.restamp(self.root, out, proofs, before, apart)
         after = lawful.source_inputs(self.root, out, proofs)
         self.assertNotEqual(after, before)
         self.assertEqual(lawful.load(out / "manifest.json")["inputs"], dict(source=after, bundle="b"))
         self.assertEqual(lawful.load(out / "extraction.json")["inputs"]["source"], after)
         # Any other change leaves the stamps, so the extraction is stale.
-        self.write("src/formal/claims.rs", claims.replace("true", "false"))
+        self.write("src/lawful/laws.rs", laws.replace("true", "false"))
         lawful.restamp(self.root, out, proofs, after, apart)
         self.assertEqual(lawful.load(out / "manifest.json")["inputs"]["source"], after)
 

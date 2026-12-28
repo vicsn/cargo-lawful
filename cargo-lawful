@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find, extract and prove the implementations of Lawful* traits and the claims of a Cargo
+"""Find, extract and prove the implementations of Lawful* traits and the laws of a Cargo
 workspace."""
 
 import argparse
@@ -27,7 +27,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.32.0"
+VERSION = "0.33.0"
 KEYS = {"version", "release", "charon", "aeneas", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -35,9 +35,9 @@ KEYS = {"version", "release", "charon", "aeneas", "features", "models",
 PACKAGE_KEYS = {"charon", "aeneas", "features"}
 # Whether the extraction of the package leaves out the events of the crate tracing.
 SILENCE = "silence-tracing"
-# What a table [package.<name>.part.<part>] sets: the modules of claims, by the end of their path, that
+# What a table [package.<name>.part.<part>] sets: the modules of laws, by the end of their path, that
 # are extracted apart from the package's others, and the options for them, used instead of the package's.
-PART_KEYS = {"claims", "charon", "aeneas"}
+PART_KEYS = {"laws", "charon", "aeneas"}
 MODEL_KEYS = {"path", "git", "rev", "crates"}
 # The options of Charon that cargo lawful derives and lawful.toml can not set, with their variants.
 DERIVED = ("--exclude", "--start-from")
@@ -60,9 +60,9 @@ IGNORED = {".git", ".lake", "target", "__pycache__"}
 # or --models names; cargo lawful pins none.
 DEFAULT_RELEASE = "build-rust-models.local"
 FEATURES = ("formal", "lawful")
-# The module whose functions returning bool are claims, by the end of its path; --claims-module
+# The module whose functions returning bool are laws, by the end of its path; --laws-module
 # names another.
-CLAIMS_MODULE = "formal::claims"
+LAWS_MODULE = "lawful::laws"
 # The cfg that every compilation of cargo lawful sets (rustdoc and Charon), so that code compiled
 # only for the proofs can say #[cfg(lawful)].
 LAWFUL_CFG = "--cfg lawful"
@@ -219,14 +219,14 @@ def fingerprint(root, paths, contents=None):
     return digest.hexdigest()
 
 
-# The two lines that cargo lawful coverage --write keeps at the end of a claim's doc comment.
+# The two lines that cargo lawful coverage --write keeps at the end of a law's doc comment.
 GENERATED_DOC = re.compile(rb"^[ \t]*/// (?:(?:Link to production|Public entrypoint):"
-                           rb"|Depends \d+% on (?:trusted|formal) code).*\n?", re.M)
+                           rb"|Depends \d+% on (?:trusted|formal|lawful) code).*\n?", re.M)
 
 
 def source_inputs(root, out, artifacts, generated=True):
     """The digest of the sources that an extraction depends on. Without generated, the digest
-    leaves out the lines that coverage --write generates in the doc comments of claims."""
+    leaves out the lines that coverage --write generates in the doc comments of laws."""
     contents = {root / CONFIG: extraction_config(root)}
     paths = sources(root, out, artifacts)
     if not generated:
@@ -311,7 +311,7 @@ def check_table(value, where, required=(), optional=()):
 
 
 def check_reports(cfg):
-    """Check the tables [coverage] and [lint], which configure reports about claims and code."""
+    """Check the tables [coverage] and [lint], which configure reports about laws and code."""
     coverage = cfg.get("coverage", {})
     if isinstance(coverage, dict) and any(isinstance(coverage.get(k), str)
                                           for k in ("exceptions", "refinements", "models")):
@@ -320,8 +320,8 @@ def check_reports(cfg):
     check_table(coverage, "[coverage]", optional=[
         ("packages", list), ("exceptions", None), ("refinements", None), ("models", None)])
     entries = dict(
-        exceptions=dict(required=[("module", str), ("claims", list), ("reason", str)]),
-        refinements=dict(required=[(k, str) for k in ("module", "claim", "model", "function")]),
+        exceptions=dict(required=[("module", str), ("laws", list), ("reason", str)]),
+        refinements=dict(required=[(k, str) for k in ("module", "law", "model", "function")]),
         models=dict(required=[("module", str)],
                     optional=[("tested", None), ("unlinked", list), ("helpers", list)]))
     for kind, keys in entries.items():
@@ -344,7 +344,7 @@ def check_reports(cfg):
 
 def config(root, missing_ok=False):
     """The configuration of lawful.toml. With missing_ok, a workspace without one gets the defaults,
-    for the commands that serve before there is a claim."""
+    for the commands that serve before there is a law."""
     path = root / CONFIG
     if not path.is_file() and not missing_ok:
         raise ValueError(f"no {CONFIG} at the workspace root {root}")
@@ -381,10 +381,10 @@ def config(root, missing_ok=False):
             raise ValueError(f"{CONFIG}: [package.{name}] may set only {sorted({*PACKAGE_KEYS, SILENCE})}, and "
                              "[package.<name>.part.<part>]")
         for part, options in table.get("part", {}).items():
-            if (not isinstance(options, dict) or set(options) - PART_KEYS or not options.get("claims")
+            if (not isinstance(options, dict) or set(options) - PART_KEYS or not options.get("laws")
                     or not re.fullmatch(r"[a-z][a-z0-9_-]*", part)
                     or not all(isinstance(a, str) for key in options for a in options[key])):
-                raise ValueError(f"{CONFIG}: [package.{name}.part.{part}] must set claims, and may "
+                raise ValueError(f"{CONFIG}: [package.{name}.part.{part}] must set laws, and may "
                                  f"set only {sorted(PART_KEYS)}, all lists of strings")
         if not all(isinstance(a, str) for key in PACKAGE_KEYS for a in table.get(key, [])):
             raise ValueError(f"{CONFIG}: the keys of [package.{name}] are lists of strings")
@@ -453,7 +453,7 @@ def locked_versions(root):
 
 
 def resolve(root, metadata, cfg):
-    """Fill in what lawful.toml leaves out: the features named formal or lawful of the
+    """Fill in what lawful.toml leaves out: the features named lawful or lawful of the
     workspace's packages, and, for each model directory that does not list its crates, the crates
     whose model there covers every version the workspace locks. Two directories must not model
     the same crate: Charon would swap in either."""
@@ -514,20 +514,20 @@ def capped_rustflags():
 
 
 def split_parts(cfg, entry):
-    """The entries of a package: one for each part of lawful.toml, whose modules of claims are
+    """The entries of a package: one for each part of lawful.toml, whose modules of laws are
     extracted and proved apart in the library <Lib><Part>, after the one that keeps the rest."""
-    entries, rest = [], entry["claims"]
+    entries, rest = [], entry["laws"]
     for part, options in cfg["package"].get(entry["cargo"], {}).get("part", {}).items():
-        mine = [m for m in rest if any(m["module"].endswith("::" + c) for c in options["claims"])]
-        missing = [c for c in options["claims"]
+        mine = [m for m in rest if any(m["module"].endswith("::" + c) for c in options["laws"])]
+        missing = [c for c in options["laws"]
                    if not any(m["module"].endswith("::" + c) for m in mine)]
         if missing:
             raise ValueError(f"[package.{entry['cargo']}.part.{part}] names the modules {missing}, "
-                             "which hold no claim that another part does not have")
+                             "which hold no law that another part does not have")
         rest = [m for m in rest if m not in mine]
         entries.append(dict(entry, package=f"{entry['cargo']}.{part}", lib=entry["lib"] + camel(part),
-                            impls=[], contracts=[], claims=mine))
-    whole = dict(entry, claims=rest)
+                            impls=[], contracts=[], laws=mine))
+    whole = dict(entry, laws=rest)
     return ([whole] if rest or entry["impls"] else []) + entries
 
 
@@ -629,13 +629,13 @@ def render(ty, paths):
     return "_"
 
 
-def names_formal_code(package, claims_module):
+def names_lawful_code(package, laws_module):
     """Whether the sources of a package name a Lawful* trait, a contract (a function contract_*
-    returning bool) or every module on the path of the modules of claims: one that names none
-    holds no implementation, no contract and no claim that it wrote itself."""
+    returning bool) or every module on the path of the modules of laws: one that names none
+    holds no implementation, no contract and no law that it wrote itself."""
     wanted = [re.compile(rb"\bLawful\w"), re.compile(rb"\bfn\s+contract_\w+[^{;]*->\s*bool\b")]
     modules = [re.compile(rb"\bmod\s+" + re.escape(name.encode()) + rb"\b")
-               for name in claims_module.split("::")]
+               for name in laws_module.split("::")]
     declared = set()
     for path in Path(package["src"]).parent.rglob("*.rs"):
         data = path.read_bytes()
@@ -645,11 +645,11 @@ def names_formal_code(package, claims_module):
     return len(declared) == len(modules)
 
 
-def document(root, out, cfg, chosen, verb="Claims tracked", claims_module=None):
+def document(root, out, cfg, chosen, verb="Laws tracked", laws_module=None):
     """Private rustdoc JSON of every chosen package, with cfg(lawful), in one Cargo invocation per
-    set of features. Returns the packages that are documented: all of them, or with claims_module
+    set of features. Returns the packages that are documented: all of them, or with laws_module
     (the whole workspace, when no package is selected) all but those that do not compile with
-    cfg(lawful) and name no formal code, each of which it reports. A workspace need not keep the
+    cfg(lawful) and name no lawful code, each of which it reports. A workspace need not keep the
     crates that it proves nothing of compiling with that cfg."""
     progress = Progress("Documenting")
     written = {p["name"]: out / "cargo/doc" / f"{p['crate']}.json" for p in chosen}
@@ -663,28 +663,28 @@ def document(root, out, cfg, chosen, verb="Claims tracked", claims_module=None):
         enabled = tuple(f for f in package_cfg(cfg, p["name"])["features"] if f in p["features"])
         groups.setdefault(enabled, []).append(p)
     global QUIET_FAILURES
-    failed, QUIET_FAILURES = None, bool(claims_module)
+    failed, QUIET_FAILURES = None, bool(laws_module)
     for done, (enabled, group) in enumerate(groups.items()):
         code = run(root, "cargo", "doc", "--locked", "--lib", "--no-deps",
-                   *(["--keep-going"] if claims_module else []),
+                   *(["--keep-going"] if laws_module else []),
                    *[a for p in group for a in ("-p", p["name"])],
                    *(["--features", ",".join(enabled)] if enabled else []), "--target-dir", out / "cargo",
                    RUSTDOCFLAGS=rustflags("RUSTDOCFLAGS") + " -Z unstable-options --output-format json "
                    "--document-private-items --cap-lints warn", RUSTFLAGS=capped_rustflags(),
                    RUSTC_BOOTSTRAP=",".join(p["crate"] for p in group), progress=progress,
-                   span=(done / len(groups), (done + 1) / len(groups)), check=not claims_module)
+                   span=(done / len(groups), (done + 1) / len(groups)), check=not laws_module)
         failed = failed or (code and LAST_OUTPUT)
     QUIET_FAILURES = False
     progress.clear()
     missing = [p for p in chosen if not written[p["name"]].exists()]
     if missing:
-        formal = [p["name"] for p in missing if names_formal_code(p, claims_module)]
-        if formal or len(missing) == len(chosen):
+        lawful = [p["name"] for p in missing if names_lawful_code(p, laws_module)]
+        if lawful or len(missing) == len(chosen):
             show_failure(failed or "")
             raise ValueError("cargo doc failed with cfg(lawful) on " + ", ".join(
-                formal or [p["name"] for p in missing]))
+                lawful or [p["name"] for p in missing]))
         status("Skipped", f"{', '.join(p['name'] for p in missing)}: without a Lawful trait, a contract "
-               "or a module of claims in the sources, and not compiling with cfg(lawful): the log says "
+               "or a module of laws in the sources, and not compiling with cfg(lawful): the log says "
                "why. Select one with -p to require it", "1;33")
         chosen = [p for p in chosen if p not in missing]
     names = [p["name"] for p in chosen]
@@ -693,7 +693,7 @@ def document(root, out, cfg, chosen, verb="Claims tracked", claims_module=None):
     return chosen
 
 
-def laws(doc, trait_id):
+def trait_laws(doc, trait_id):
     """The provided methods of a trait documented in doc that return bool, in declaration order.
     None when the trait is defined in another crate, whose items doc does not hold."""
     trait = doc["index"].get(str(trait_id))
@@ -711,8 +711,8 @@ def laws(doc, trait_id):
 
 def assumed_traits(doc, functions):
     """The traits named Assumed* that functions documented in doc are generic over, directly or as a
-    parent of such a trait: their paths, with their laws, which are what a claim over them assumes.
-    The laws are None for a trait of another crate, whose items doc does not hold."""
+    parent of such a trait: their paths, with their trait laws, which are what a law over them assumes.
+    The trait laws are None for a trait of another crate, whose items doc does not hold."""
     found, seen = {}, set()
     nodes = [f["inner"]["function"]["generics"] for f in functions]
     while nodes:
@@ -731,30 +731,30 @@ def assumed_traits(doc, functions):
             nodes.append(trait["inner"]["trait"]["bounds"])
         known = doc["paths"].get(str(trait_id))
         if known and known["path"][-1].startswith("Assumed"):
-            found["::".join(known["path"])] = laws(doc, trait_id)
+            found["::".join(known["path"])] = trait_laws(doc, trait_id)
     return dict(sorted(found.items()))
 
 
 def assume_elsewhere(root, out, cfg, metadata, entries):
-    """Find the laws of the assumed traits that the claims of entries take from other packages of
+    """Find the trait laws of the assumed traits that the laws of entries take from other packages of
     the workspace."""
-    missing = {trait for entry in entries for module in entry["claims"]
+    missing = {trait for entry in entries for module in entry["laws"]
                for trait, found in module["assumes"].items() if found is None}
     if not missing:
         return
     owners = {p["crate"]: p for p in packages(root, metadata, None)}
     if unknown := sorted(t for t in missing if t.split("::")[0] not in owners):
-        raise ValueError(f"claims assume {', '.join(unknown)}: an Assumed trait must be one of the "
-                         "workspace, for its laws to be extracted")
+        raise ValueError(f"laws assume {', '.join(unknown)}: an Assumed trait must be one of the "
+                         "workspace, for its trait laws to be extracted")
     chosen = [owners[crate] for crate in sorted({t.split("::")[0] for t in missing})]
     document_packages(root, out, cfg, {p["name"]: p["features"] for p in chosen})
     known = {}
     for package in chosen:
         doc = json.loads((out / "cargo/doc" / f"{package['crate']}.json").read_bytes())
-        known.update({"::".join(p["path"]): laws(doc, i) for i, p in doc["paths"].items()
+        known.update({"::".join(p["path"]): trait_laws(doc, i) for i, p in doc["paths"].items()
                       if p["crate_id"] == 0 and p["kind"] == "trait"})
     for entry in entries:
-        for module in entry["claims"]:
+        for module in entry["laws"]:
             module["assumes"].update({t: known[t] for t in module["assumes"] if t in missing})
 
 
@@ -776,7 +776,7 @@ def discover(out, package):
         found.append(dict(trait=trait, implementation=render(impl["for"], doc["paths"]),
                           span=item["span"], overrides=sorted(overrides),
                           provided=sorted(impl.get("provided_trait_methods", [])),
-                          laws=laws(doc, impl["trait"]["id"])))
+                          trait_laws=trait_laws(doc, impl["trait"]["id"])))
     return sorted(found, key=lambda i: (i["trait"], i["implementation"]))
 
 
@@ -805,10 +805,10 @@ def contract_paths(out, package):
     return sorted(found)
 
 
-def claim_modules(out, package, module=CLAIMS_MODULE):
-    """The claims of a package by module: the functions returning bool directly in each of its
-    modules whose path ends with module (formal::claims), which #check_claims requires to be all
-    claims. With the traits that they assume."""
+def law_modules(out, package, module=LAWS_MODULE):
+    """The laws of a package by module: the functions returning bool directly in each of its
+    modules whose path ends with module (lawful::laws), which #check_laws requires to be all
+    laws. With the traits that they assume."""
     doc = json.loads((out / "cargo/doc" / f"{package['crate']}.json").read_bytes())
     suffix = module.split("::")
     found = []
@@ -828,7 +828,7 @@ def claim_modules(out, package, module=CLAIMS_MODULE):
             elif "function" in inner and inner["function"]["sig"].get("output") == {"primitive": "bool"}:
                 functions.append(child)
         if path[1:][-len(suffix):] == suffix and functions:
-            found.append(dict(module="::".join(path), claims=sorted(f["name"] for f in functions),
+            found.append(dict(module="::".join(path), laws=sorted(f["name"] for f in functions),
                               assumes=assumed_traits(doc, functions)))
 
     walk(doc["root"], [package["crate"]])
@@ -967,14 +967,14 @@ def build_models(root, out, cfg, package=None):
 
 
 def assumed_laws(entry):
-    """The laws of the assumed traits of the claims, as pairs of a trait and a method."""
-    return sorted({(trait, law) for module in entry.get("claims", [])
-                   for trait, found in module["assumes"].items() for law in found})
+    """The trait laws of the assumed traits of the laws, as pairs of a trait and a method."""
+    return sorted({(trait, trait_law) for module in entry.get("laws", [])
+                   for trait, found in module["assumes"].items() for trait_law in found})
 
 
 def law_includes(entry):
     """The modules of the lawful and assumed traits defined in other crates, whose provided methods
-    are the laws: Charon translates the bodies of foreign items only when included."""
+    are the trait laws: Charon translates the bodies of foreign items only when included."""
     local = entry["crate"] + "::"
     traits = [i["trait"] for i in entry["impls"]] + [trait for trait, _ in assumed_laws(entry)]
     return sorted({f"--include={trait.rsplit('::', 1)[0]}::*" for trait in traits
@@ -1030,13 +1030,13 @@ def implied_opaque(cfg):
 
 def charon_options(cfg, package, entry, models, derived):
     """The options of Charon on a package, after --dest-file: start from its lawful
-    implementations, contracts, modules of claims and what the claims assume, with the options of
+    implementations, contracts, modules of laws and what the laws assume, with the options of
     lawful.toml (cfg is the package's, package_cfg) and the derived ones."""
     starts = sorted({f"--start-from={{impl {i['trait']} for _}}" for i in entry["impls"]})
     starts += [f"--start-from={c}" for c in entry.get("contracts", [])]
-    starts += [f"--start-from={m['module']}" for m in entry.get("claims", [])]
-    # No claim calls what it assumes, but the statement of its theorem names it.
-    starts += [f"--start-from={trait}::{law}" for trait, law in assumed_laws(entry)]
+    starts += [f"--start-from={m['module']}" for m in entry.get("laws", [])]
+    # No law calls what it assumes, but the statement of its theorem names it.
+    starts += [f"--start-from={trait}::{trait_law}" for trait, trait_law in assumed_laws(entry)]
     return [*starts, *law_includes(entry), *implied_opaque(cfg), *models, *cfg["charon"],
             *derived, "--", "--locked", "--lib", "-p", package["name"], *features(cfg, package)]
 
@@ -1165,7 +1165,7 @@ def packages_dir():
 def project(root, out, cfg, entries):
     """Assemble the Lake project: the bundled checker, the models, each package's proofs and
     fresh extraction, and a root module per package that runs #check_lawful, #check_contracts and
-    #check_claims on what the package has."""
+    #check_laws on what the package has."""
     lean = out / "lean"
     lean.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(CHECKER / "lean-toolchain", lean / "lean-toolchain")
@@ -1195,7 +1195,7 @@ def project(root, out, cfg, entries):
             + (f"#lawful_roster {entry['crate']}\n#check_lawful {entry['crate']}\n"
                if entry["impls"] else "")
             + (f"#check_contracts {entry['crate']}\n" if entry.get("contracts") else "")
-            + "".join(f"#check_claims {lean_name(m['module'])}\n" for m in entry.get("claims", [])))
+            + "".join(f"#check_laws {lean_name(m['module'])}\n" for m in entry.get("laws", [])))
     lakefile = ['name = "lawful"', f"defaultTargets = {json.dumps(libs)}",
                 f"packagesDir = {json.dumps(str(packages_dir()))}", ""]
     for name, path in requires:
@@ -1243,7 +1243,7 @@ ROSTER = re.compile(r"lawful roster: (\[.*\])")
 
 
 def roster(lean, entry, verb="Scaffolding"):
-    """The implementations and laws that #check_lawful will require, from the extraction."""
+    """The implementations and trait laws that #check_lawful will require, from the extraction."""
     progress = Progress(verb)
     run(lean, "lake", "build", "LawfulCheck.Roster", f"{entry['lib']}.Gen.Funs",
         progress=progress)
@@ -1287,12 +1287,12 @@ def contracts_module(entry, groups, body, spec, prefix=None):
     lines = (prefix.rstrip("\n").split("\n") + [""]) if prefix is not None else [
         "import LawfulCheck.Auto", "import LawfulCheck.Contract", f"import {entry['lib']}.Gen.Funs",
         "", "-- Written by cargo lawful: prove each contract, replacing skip. A proved contract",
-        "-- is a step spec of the function it calls first, for the contracts after it and the laws.", ""]
+        "-- is a step spec of the function it calls first, for the contracts after it and the trait laws.", ""]
     at = {}
     for group in groups:
         for c in group:
             at[len(lines) + 2] = c
-            lines += [HEARTBEATS, f"theorem {c}.holds : claim% {c} := by", f"  {body(c)}", ""]
+            lines += [HEARTBEATS, f"theorem {c}.holds : law% {c} := by", f"  {body(c)}", ""]
         for c in group:
             if spec(c):
                 lines += [f"@[step] theorem {c}.spec : contract_spec% {c} := by",
@@ -1336,7 +1336,7 @@ def closed(output, name, at):
 def scaffold_contracts(root, out, cfg, entry):
     """Contracts.lean, with the theorem of every contract, or the theorems of the contracts that an
     existing Contracts.lean lacks, after it. lawful_auto is tried on each, again and again while it
-    closes more: a closed contract is a step spec for the others. Returns the text the laws are
+    closes more: a closed contract is a step spec for the others. Returns the text the trait laws are
     tried with, or None when there is nothing to add."""
     proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
     existing = (proofs / "Contracts.lean").read_text() if (proofs / "Contracts.lean").exists() else None
@@ -1366,7 +1366,7 @@ def scaffold_contracts(root, out, cfg, entry):
                                lambda c: c in has_spec, existing)
     proofs.mkdir(parents=True, exist_ok=True)
     (proofs / "Contracts.lean").write_text(text)
-    # What the laws may use while the open contracts are unproved: the specs of the proved ones.
+    # What the trait laws may use while the open contracts are unproved: the specs of the proved ones.
     trial, _ = contracts_module(entry, groups, lambda c: "lawful_auto" if c in proved else "sorry",
                                 lambda c: c in proved and c in has_spec, existing)
     status("Scaffolded", f"{len(contracts) - len(proved)} open contracts in {proofs / 'Contracts.lean'}, "
@@ -1376,11 +1376,11 @@ def scaffold_contracts(root, out, cfg, entry):
 
 def holds_module(entry, goals, body):
     """The text of Holds.lean with one theorem per goal, whose proof is body(goal), and the line of
-    each theorem. A goal is (namespace, name, statement): a law of an implementation, in the
-    namespace of the implementation, or a claim, in the namespace of its module."""
+    each theorem. A goal is (namespace, name, statement): a trait law of an implementation, in the
+    namespace of the implementation, or a law, in the namespace of its module."""
     lines = ["import LawfulCheck.Auto", "import LawfulCheck.Check", f"import {entry['lib']}.Gen.Funs",
              *([f"import {entry['lib']}.Contracts"] if entry.get("contracts") else []),
-             "", "-- Written by cargo lawful: prove each law and claim, replacing skip.", ""]
+             "", "-- Written by cargo lawful: prove each trait law and law, replacing skip.", ""]
     at = {}
     for ns in dict.fromkeys(g[0] for g in goals):
         lines += [f"namespace {ns}", ""]
@@ -1394,16 +1394,16 @@ def holds_module(entry, goals, body):
 
 
 def scaffold(root, out, cfg, entry, contracts=None):
-    """Goals for every law of every implementation and every claim, for a package without proofs
+    """Goals for every trait law of every implementation and every law, for a package without proofs
     yet. Each is first tried with lawful_auto: the goals it closes are proved, the others are left
     open."""
     proofs = out / entry["proofs"] if not Path(entry["proofs"]).is_absolute() else Path(entry["proofs"])
     (out / "empty").mkdir(exist_ok=True)
     lean = project(root, out, cfg, [dict(entry, proofs=str(out / "empty"))])
-    goals = [(found["instance"], law, f"lawful% {found['instance']} {law}")
-             for found in (roster(lean, entry) if entry["impls"] else []) for law in found["laws"]]
-    goals += [(lean_name(m["module"]), c, f"claim% {c}")
-              for m in entry.get("claims", []) for c in m["claims"]]
+    goals = [(found["instance"], trait_law, f"lawful% {found['instance']} {trait_law}")
+             for found in (roster(lean, entry) if entry["impls"] else []) for trait_law in found["trait_laws"]]
+    goals += [(lean_name(m["module"]), c, f"law% {c}")
+              for m in entry.get("laws", []) for c in m["laws"]]
     text, at = holds_module(entry, goals, lambda _: "first | lawful_auto | sorry")
     # A goal is open when its theorem uses sorry or has an error (on its line or its proof's). An
     # error elsewhere leaves every goal open. The proved contracts are step specs.
@@ -1417,14 +1417,14 @@ def scaffold(root, out, cfg, entry, contracts=None):
            f"{len(proved)} closed by lawful_auto")
 
 
-def prove(root, out, cfg, entries, claim=None, module=None):
-    """Build the proofs of each entry and report every implementation and claim, or only claim.
+def prove(root, out, cfg, entries, law=None, module=None):
+    """Build the proofs of each entry and report every implementation and law, or only law.
     The entries are built one by one, so that the proofs of one that fail leave the verdicts of
-    the others. With module, build only that module of the proofs, which checks no claim."""
+    the others. With module, build only that module of the proofs, which checks no law."""
     lean = project(root, out, cfg, entries)
     for entry in entries:
         native_axioms(Path(entry["proofs"]))
-    failures = [e["package"] for e in entries if not prove_entry(lean, e, claim, module)]
+    failures = [e["package"] for e in entries if not prove_entry(lean, e, law, module)]
     if failures:
         raise ValueError("the Lean build failed or a proof uses sorry"
                          + (f": {', '.join(failures)}" if len(entries) > 1 else ""))
@@ -1435,18 +1435,18 @@ NATIVE = re.compile(r"\b(bv_decide|native_decide)\b")
 
 def native_axioms(proofs):
     """Warn of the tactics whose proofs rest on an axiom of their own: each module builds with
-    them, and the check of a law or a claim that uses the theorem rejects it only at the end."""
+    them, and the check of a trait law or a law that uses the theorem rejects it only at the end."""
     for path in sorted(proofs.rglob("*.lean")) if proofs.is_dir() else []:
         if "Gen" in path.relative_to(proofs).parts:
             continue
         for number, line in enumerate(path.read_text().splitlines(), 1):
             if found := NATIVE.search(line.split("--", 1)[0]):
                 status("Warning", f"{path}:{number} uses {found[1]}, which adds an axiom: the check "
-                       "rejects a law or a claim whose proof depends on it. Use decide, or prove the "
+                       "rejects a trait law or a law whose proof depends on it. Use decide, or prove the "
                        "fact by its bits", "1;33")
 
 
-def prove_entry(lean, entry, claim, module):
+def prove_entry(lean, entry, law, module):
     entries = [entry]
     target = f"{entry['lib']}.{module}" if module else entry["lib"]
     progress = Progress("Proving")
@@ -1472,11 +1472,11 @@ def prove_entry(lean, entry, claim, module):
                 blame += "\n" + (lean / path).read_text()
     listed = set()
     if module and not failed:
-        status("Built", f"{target}: its proofs build, which checks no claim; run prove without --module")
+        status("Built", f"{target}: its proofs build, which checks no law; run prove without --module")
         return True
     for found in found_all:
         inst = found["instance"]
-        if not found["laws"] or inst in listed:
+        if not found["trait_laws"] or inst in listed:
             continue
         listed.add(inst)
         trait = found["trait"].split(".")[-1]
@@ -1488,14 +1488,14 @@ def prove_entry(lean, entry, claim, module):
             status("Failed", line, "1;31")
         else:
             status("Unchecked", line, "1;33")
-    # One line per claim. #check_claims names the claim it rejects; a proof that does not build
+    # One line per law. #check_laws names the law it rejects; a proof that does not build
     # names it in its theorem.
     for entry in entries:
-        for found in entry.get("claims", []):
-            for c in found["claims"]:
+        for found in entry.get("laws", []):
+            for c in found["laws"]:
                 listed.add(f"{found['module']}::{c}")
-                line = f"claim {found['module']}::{c}"
-                if claim and claim not in (c, f"{found['module']}::{c}"):
+                line = f"law {found['module']}::{c}"
+                if law and law not in (c, f"{found['module']}::{c}"):
                     continue
                 if not failed:
                     status("Proved", line)
@@ -1516,7 +1516,7 @@ def prove_entry(lean, entry, claim, module):
 # cargo lawful init writes lawful.toml for a workspace and the Charon options its extraction
 # needs. The rest of the options are choices about the proofs, which it does not make: which
 # functions of dependencies to extract rather than leave opaque (--include) and which opaque
-# functions the laws may assume deterministic and total (-abstract-externals).
+# functions the trait laws may assume deterministic and total (-abstract-externals).
 
 ROUNDS = 12
 # A location that Aeneas reports with an error, or as a use of a definition it could not
@@ -1541,7 +1541,7 @@ def available_models(root, source):
 
 SKELETON = f"""\
 # cargo lawful (https://github.com/vicsn/cargo-lawful) extracts every implementation of a
-# Lawful* trait to Lean with Charon and Aeneas and checks the proof of each of its laws. It
+# Lawful* trait to Lean with Charon and Aeneas and checks the proof of each of its trait laws. It
 # derives the rest (release, features, models, and the Charon options the extraction needs) and
 # keeps it in its output directory, derived.json.
 
@@ -1552,7 +1552,7 @@ version = "{VERSION}"
 charon = [
 ]
 
-# Options of Aeneas: -abstract-externals PATTERN for each opaque function that the laws may
+# Options of Aeneas: -abstract-externals PATTERN for each opaque function that the trait laws may
 # assume deterministic and returning on every input. Each is an assumption to review.
 aeneas = [
 ]
@@ -1708,8 +1708,8 @@ def uncalled_methods(crate):
 class Diagnosis:
     """The Charon options that repair the failures of one extraction, and the failures they
     cannot repair. A failure in a dependency first leaves that whole crate opaque, as most
-    dependencies serve the laws only through the signatures of their functions; then it hides a
-    failing trait or leaves a failing item opaque. The crate under proof, the crates of the laws,
+    dependencies serve the trait laws only through the signatures of their functions; then it hides a
+    failing trait or leaves a failing item opaque. The crate under proof, the crates of the trait laws,
     the modeled crates and the standard library are never left opaque as a whole, and the items
     where the extraction starts never become opaque."""
 
@@ -1774,7 +1774,7 @@ class Diagnosis:
         return found
 
     def uncalled(self, output=""):
-        """Leave out the methods that no claim or law reaches of the traits that are rejected, or of a
+        """Leave out the methods that no law or trait law reaches of the traits that are rejected, or of a
         trait of the standard library, which has a model with the other methods, only the methods
         that are. A call of a method that is left out would be an error, so this assumes nothing."""
         if not self.crate:
@@ -1794,7 +1794,7 @@ class Diagnosis:
     def disposable(self, meta):
         """Whether an item of the crate under proof may become opaque: a closure, or a method of
         an implementation of a standard library trait (From, Debug, ...). Its other functions
-        are what the laws are about."""
+        are what the trait laws are about."""
         for elem in meta["name"]:
             impl = elem.get("Impl", {})
             if "Trait" in impl:
@@ -1957,7 +1957,7 @@ class Diagnosis:
                         self.repairs.setdefault(option, f"Lean: {message}")
             elif head.group(2).split("::")[0] == self.entry["crate"]:
                 # An item of the crate under proof stays. When it implements a trait other than
-                # a lawful one, the laws may not need the trait: hide it.
+                # a lawful one, the trait laws may not need the trait: hide it.
                 trait = re.search(r"\{impl ([\w:]+)", head.group(2))
                 if head.group(1) == "Trait implementation" and trait \
                         and not trait.group(1).split("::")[-1].startswith("Lawful"):
@@ -2071,9 +2071,9 @@ def without_assumptions(cfg):
 
 
 def derive_assumptions(root, out, cfg, package, entry):
-    """The opaque functions that the laws reach: a function the laws call must return for a law
+    """The opaque functions that the trait laws reach: a function the trait laws call must return for a trait law
     to return true. Charon translates with --monomorphize from the lawful implementations, so
-    each call is resolved to the function it runs and only the functions the laws reach are
+    each call is resolved to the function it runs and only the functions the trait laws reach are
     translated. The standard library (modeled in Aeneas's library), the modeled crates and the
     glue of the compiler (drops) are left out.
 
@@ -2161,7 +2161,7 @@ def write_assumptions(path, cfg, patterns):
     options of Aeneas."""
     kept = without_assumptions(cfg)["aeneas"]
     body = "".join(f"  {json.dumps(o)},\n" for o in kept)
-    body += ("  # Derived by cargo lawful init (--monomorphize): the opaque functions the laws reach.\n"
+    body += ("  # Derived by cargo lawful init (--monomorphize): the opaque functions the trait laws reach.\n"
              "  # Each is an assumption that the function is deterministic and returns on every\n"
              "  # input: review it, or --include the function and prove it instead.\n")
     body += "".join(f'  "-abstract-externals", {json.dumps(p)},\n' for p in patterns)
@@ -2292,8 +2292,8 @@ def stubs(root, required):
 def scaffold_impls(root, out, cfg, selected):
     """Write a template implementation of each Lawful* trait for each type that implements the
     trait's base, its first supertrait that is not lawful itself (Block for LawfulBlock), when
-    the type has none yet. Each required method of a template is todo!(), so its laws are
-    unprovable until it is filled in. A template goes into a module formal beside the type when
+    the type has none yet. Each required method of a template is todo!(), so its trait laws are
+    unprovable until it is filled in. A template goes into a module lawful beside the type when
     the type's crate depends on the trait's, and after the trait otherwise."""
     meta = full_metadata(root)
     by_id = {p["id"]: p for p in meta["packages"]}
@@ -2420,7 +2420,7 @@ def scaffold_impls(root, out, cfg, selected):
                 parent = Path(impl["item"]["span"]["filename"])
                 parent = parent if parent.is_absolute() else root / parent
                 file = (parent.parent if parent.name in ("lib.rs", "mod.rs", "main.rs")
-                        else parent.parent / parent.stem) / "formal.rs"
+                        else parent.parent / parent.stem) / "lawful.rs"
                 trait_name = public_path(trait["doc"], trait["id"])
             else:
                 file = Path(trait["item"]["span"]["filename"])
@@ -2441,9 +2441,9 @@ def scaffold_impls(root, out, cfg, selected):
             methods = stubs(root, trait["required"])
             base = trait["base"].split("::")[-1]
             base = trait["base"] if base == short else base
-            todo = ("Replace\n/// each `todo!()` with what production computes, then prove the laws "
+            todo = ("Replace\n/// each `todo!()` with what production computes, then prove the trait laws "
                     "with\n/// `cargo lawful check`.\n") if methods else (
-                "Prove its\n/// laws with `cargo lawful check`, or remove it if they do not hold "
+                "Prove its\n/// trait laws with `cargo lawful check`, or remove it if they do not hold "
                 "of the type.\n")
             template = (f"/// Scaffolded by `cargo lawful init`: `{short}` implements `{base}`. "
                         + todo
@@ -2473,7 +2473,7 @@ def scaffold_impls(root, out, cfg, selected):
                                             or {}).get("function")
                                         and not trait["doc"]["index"][str(i)]["inner"]["function"]["has_body"]])
                 template += (f"\n/// Scaffolded by `cargo lawful init`: `{name}` requires the `{c['name']}` of "
-                             f"`{short}`\n/// to implement `{ctrait['name']}`. Its defaults say the laws hold "
+                             f"`{short}`\n/// to implement `{ctrait['name']}`. Its defaults say the trait laws hold "
                              "of every value: override\n/// a method where they do not.\n"
                              + ("#[allow(unused_variables, reason = \"a template of cargo lawful init\")]\n"
                                 if cmethods else "")
@@ -2505,12 +2505,12 @@ def scaffold_impls(root, out, cfg, selected):
         file.write_text(text)
         for _, _, parent in items:
             if parent:
-                insert_mod(parent, "formal")
+                insert_mod(parent, "lawful")
         # Lay out the templates as rustfmt does; the configuration of the workspace applies.
         run(root, "rustfmt", "--edition", editions[file], file, check=False)
 
 
-def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE, models=None):
+def init(root, out, metadata, selected, artifacts, laws_module=LAWS_MODULE, models=None):
     """Write a lawful.toml when there is none; derive its -abstract-externals from an extraction
     without them; then extract with them and list the opaque functions."""
     path = root / CONFIG
@@ -2520,7 +2520,7 @@ def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE, 
     cfg = resolve(root, metadata, with_models(config(root), models))
     scaffold_impls(root, out, cfg, selected)
     bare = without_assumptions(cfg)
-    pipeline("track-claims", root, out, bare, selected, metadata, artifacts, claims_module)
+    pipeline("track-laws", root, out, bare, selected, metadata, artifacts, laws_module)
     pipeline("extract", root, out, bare, selected, metadata, artifacts)
     manifest = load(out / "manifest.json")["packages"]
     by_name = {p["name"]: p for p in packages(root, metadata, [e["cargo"] for e in manifest.values()])}
@@ -2533,7 +2533,7 @@ def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE, 
     for pattern in sorted(before - set(patterns)):
         status("Dropped", pattern, "1;33")
     cfg = resolve(root, metadata, with_models(config(root), models))
-    pipeline("track-claims", root, out, cfg, selected, metadata, artifacts, claims_module)
+    pipeline("track-laws", root, out, cfg, selected, metadata, artifacts, laws_module)
     pipeline("extract", root, out, cfg, selected, metadata, artifacts)
     for entry in manifest.values():
         opaque = opaque_functions(out, entry)
@@ -2542,58 +2542,58 @@ def init(root, out, metadata, selected, artifacts, claims_module=CLAIMS_MODULE, 
     status("Initialized", f"{path}: {len(patterns)} assumptions (-abstract-externals) to review")
 
 
-def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_module=CLAIMS_MODULE,
-             parts=None, claim=None, module=None):
+def pipeline(action, root, out, cfg, selected, metadata, artifacts, laws_module=LAWS_MODULE,
+             parts=None, law=None, module=None):
     """Run action on the selected packages. The proofs of a package are the Lean library
     <artifacts>/<Lib>, which is not an input of the extraction."""
     inputs = dict(source=source_inputs(root, out, artifacts),
                   bundle=fingerprint(BUNDLE, files(BUNDLE)), models=model_inputs(root, cfg))
     chosen = packages(root, metadata, selected)
     manifest_path = out / "manifest.json"
-    # extract tracks the claims again when the source changed since they were tracked.
+    # extract tracks the laws again when the source changed since they were tracked.
     tracked = load(manifest_path) if action == "extract" else None
-    if action in ("track-claims", "check") or (
+    if action in ("track-laws", "check") or (
             action == "extract" and (not tracked or tracked["inputs"] != inputs)):
         manifest_path.unlink(missing_ok=True)
         entries = {}
         documented = document(root, out, cfg, chosen,
-                              claims_module=None if selected else claims_module)
+                              laws_module=None if selected else laws_module)
         for package in documented:
             impls = discover(out, package)
-            claims = claim_modules(out, package, claims_module)
-            if not impls and not claims:
+            laws = law_modules(out, package, laws_module)
+            if not impls and not laws:
                 continue
             entry = dict(
                 package=package["name"], cargo=package["name"], crate=package["crate"],
                 manifest=package["manifest_path"], lib=camel(package["crate"]),
-                impls=impls, contracts=contract_paths(out, package), claims=claims)
+                impls=impls, contracts=contract_paths(out, package), laws=laws)
             entries.update((e["package"], e) for e in split_parts(cfg, entry))
         if not entries:
-            raise ValueError("found no implementation of a Lawful trait and no claim "
-                             f"(functions returning bool in a module {claims_module})")
+            raise ValueError("found no implementation of a Lawful trait and no law "
+                             f"(functions returning bool in a module {laws_module})")
         assume_elsewhere(root, out, cfg, metadata, entries.values())
         manifest = dict(inputs=inputs, packages=entries)
         save(manifest_path, manifest)
     else:
         manifest = load(manifest_path)
         if not manifest:
-            raise ValueError("run cargo lawful track-claims first")
+            raise ValueError("run cargo lawful track-laws first")
         if manifest["inputs"] != inputs:
-            raise ValueError("the source or cargo-lawful changed: rerun track-claims")
+            raise ValueError("the source or cargo-lawful changed: rerun track-laws")
     names = [n for p in chosen for n, e in manifest["packages"].items() if e["cargo"] == p["name"]]
     if selected and len({manifest["packages"][n]["cargo"] for n in names}) != len(set(selected)):
-        raise ValueError("a selected package has no tracked lawful implementation or claim: "
-                         "rerun track-claims")
+        raise ValueError("a selected package has no tracked lawful implementation or law: "
+                         "rerun track-laws")
     if parts:
         known = sorted({n.partition(".")[2] for n in names} - {""})
         if unknown := sorted(set(parts) - set(known)):
             raise ValueError(f"no part {', '.join(unknown)} among the tracked parts: {', '.join(known) or 'none'}")
         names = [n for n in names if n.partition(".")[2] in parts]
-    if claim:
-        names = [n for n in names for m in manifest["packages"][n]["claims"]
-                 if any(claim in (c, f"{m['module']}::{c}") for c in m["claims"])]
+    if law:
+        names = [n for n in names for m in manifest["packages"][n]["laws"]
+                 if any(law in (c, f"{m['module']}::{c}") for c in m["laws"])]
         if not names:
-            raise ValueError(f"no tracked claim {claim}")
+            raise ValueError(f"no tracked law {law}")
     entries = [dict(manifest["packages"][n], proofs=str(artifacts / manifest["packages"][n]["lib"]))
                for n in dict.fromkeys(names)]
     by_name = {p["name"]: p for p in chosen}
@@ -2627,7 +2627,7 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
             and report.get("generated", {}).get(e["package"]) == now["generated"][e["package"]]
             for e in entries)
         return result
-    if action == "track-claims":
+    if action == "track-laws":
         return result
     if action in ("extract", "check"):
         report_path.unlink(missing_ok=True)
@@ -2666,7 +2666,7 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
                 for e in entries):
             raise ValueError("missing or stale extraction: rerun extract")
         before = proved()
-        prove(root, out, cfg, entries, claim, module)
+        prove(root, out, cfg, entries, law, module)
         if module:
             return result
         report = load(report_path) or {}
@@ -2683,9 +2683,9 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
 
 def coverage(root, out, cfg, metadata, entries, args):
     """Trace the current extraction, independently of the handwritten proof build."""
-    entries = [e for e in entries if e["claims"]]
+    entries = [e for e in entries if e["laws"]]
     if not entries:
-        raise ValueError("coverage needs an Aeneas extraction with claims")
+        raise ValueError("coverage needs an Aeneas extraction with laws")
     scripts = BUNDLE / "coverage"
     dest = out / "coverage"
     dest.mkdir(exist_ok=True)
@@ -2695,17 +2695,17 @@ def coverage(root, out, cfg, metadata, entries, args):
     traces = {}
     models = {crate.replace("-", "_") for source in cfg["models"] for crate in source["crates"]}
     for entry in entries:
-        for module in entry["claims"]:
+        for module in entry["laws"]:
             name = module["module"]
             ns = lean_name(name)
             driver = lean / "Coverage.lean"
             driver.write_text(f"import {entry['lib']}.Gen.Funs\nimport LawfulCheck.Coverage\n"
-                              f"#claim_coverage {ns}\n")
+                              f"#law_coverage {ns}\n")
             data = run(lean, "lake", "lean", driver.name, capture=True)
             rows = [line.split("\t") for line in data.splitlines() if line.count("\t") == 6]
             found = sorted(row[0] for row in rows if row[1] == f"{ns}.{row[0]}")
-            if found != module["claims"]:
-                raise ValueError(f"coverage of {name} differs from the tracked claims: {found}")
+            if found != module["laws"]:
+                raise ValueError(f"coverage of {name} differs from the tracked laws: {found}")
             traces[name] = dest / f"{ns}.tsv"
             # Model paths are relative to the model crate. Keep them outside the
             # workspace even when the workspace also has a file named src/lib.rs.
@@ -2725,7 +2725,7 @@ def coverage(root, out, cfg, metadata, entries, args):
     pairs = [f"{name}={path}" for name, path in traces.items()]
     mode = ["--write"] if args.write else ["--check"] if args.check else []
     if not args.reverse:
-        report("trusted.py", "--claims", *pairs, *mode)
+        report("trusted.py", "--laws", *pairs, *mode)
         if "coverage" not in cfg and not args.public:
             if failures:
                 raise ValueError("trusted coverage failed")
@@ -2734,7 +2734,7 @@ def coverage(root, out, cfg, metadata, entries, args):
     names = [e["cargo"] for e in entries]
     if not args.reverse:
         names.extend(options.get("packages", []))
-        # The libraries of the workspace that the claims reach are documented too, so that a claim
+        # The libraries of the workspace that the laws reach are documented too, so that a law
         # which calls into another crate needs no entry in coverage.packages.
         workspace = {p["crate"]: p["name"] for p in packages(root, metadata, None)}
         reached = {line.split("\t")[2].split("::", 1)[0] for path in traces.values()
@@ -2749,7 +2749,7 @@ def coverage(root, out, cfg, metadata, entries, args):
         RUSTC_BOOTSTRAP=",".join(p["crate"] for p in libs))
     rustdoc = {p["crate"]: docs / "doc" / f"{p['crate']}.json" for p in libs}
     if not args.reverse:
-        report("public.py", "--claims", *pairs, "--rustdoc", *rustdoc.values(),
+        report("public.py", "--laws", *pairs, "--rustdoc", *rustdoc.values(),
                "--tsv", dest / "public.tsv", "--config", root / CONFIG, *mode,
                *(["--partial"] if args.package else []))
         if failures:
@@ -2765,13 +2765,13 @@ def coverage(root, out, cfg, metadata, entries, args):
                 run(root, "cargo", "clean", "-p", entry["cargo"], "--target-dir", target)
         graph.unlink(missing_ok=True)
         run(root, "cargo", "dylint", "--path", scripts / "callgraph", "--",
-            "-p", entry["cargo"], "--lib", CLAIM_CALLGRAPH_OUT=str(dest),
+            "-p", entry["cargo"], "--lib", LAW_CALLGRAPH_OUT=str(dest),
             CARGO_TARGET_DIR=str(dest / "dylint"))
         if not graph.is_file():
             raise ValueError(f"Dylint did not write {graph}")
         print(f"## {entry['package']}", flush=True)
         report("report.py", "--crate", crate, "--rustdoc", rustdoc[crate], "--graph", graph,
-               "--claims", *(traces[m["module"]] for m in entry["claims"]),
+               "--laws", *(traces[m["module"]] for m in entry["laws"]),
                "--only", args.only, "--json", dest / f"report-{crate}.json")
     if failures:
         raise ValueError("reverse coverage failed")
@@ -2784,10 +2784,10 @@ HINTS = [
     (r"failed to synthesize(?:.*\n){0,3}?.*Discriminant",
      "Lean has no Discriminant instance for an enum that the code compares through a helper of the "
      "standard library (Result::is_err, a derived Ord): leave the helper opaque with --opaque=<item> "
-     "if no proof reads it, or call a modeled one (is_ok) in formal code"),
+     "if no proof reads it, or call a modeled one (is_ok) in lawful code"),
     (r"Found unexpected constant: \(\)",
      "Aeneas does not translate an inlined Iterator method that breaks with ControlFlow<(), ()> "
-     "(any, all, find): remove its --inline, and state the claim on the path before the call"),
+     "(any, all, find): remove its --inline, and state the law on the path before the call"),
     (r"can't find crate for",
      "the cache of Charon is stale: delete <output>/cache/charon and extract again"),
     (r"Can not instantiate a type parameter with `([\w:]+)[^`]*`: the trait object type",
@@ -2798,15 +2798,15 @@ HINTS = [
      r"its drop code is unknown",
      "lawful.toml accepts no -ignore-drop-code. Extract {0} with --include={0} in charon of the "
      "package's table, so that cargo lawful can verify that its drop has no effect, or state the "
-     "claim on the path before a value of that type is passed to generic code"),
+     "law on the path before a value of that type is passed to generic code"),
     (r"failed to synthesize\s+Decidable \w+",
      "Aeneas wrote a comparison as a proposition where the code binds a bool: the value of an if or "
      "a match with a branch that ends in a comparison (let b = if c { true } else { x <= y }). In "
-     "formal code write that branch as if x <= y { true } else { false }; a production function "
-     "that does it stays out of reach until Aeneas is fixed: state the claim on what it calls"),
+     "lawful code write that branch as if x <= y { true } else { false }; a production function "
+     "that does it stays out of reach until Aeneas is fixed: state the law on what it calls"),
     (r"(?i)\bcoroutine\b|async (?:fn|block|closure)s? (?:is|are) not supported",
-     "Charon and Aeneas translate no async code: state the claim on a synchronous function that it "
-     "calls, or on a model that another claim or a test links to production"),
+     "Charon and Aeneas translate no async code: state the law on a synchronous function that it "
+     "calls, or on a model that another law or a test links to production"),
 ]
 
 
@@ -2907,7 +2907,7 @@ def unmatched_patterns(options, crate):
 
 def warn_unmatched(cfg, llbc):
     options = [o for o in cfg["charon"] if o.startswith(MATCHED) and o not in WARNED]
-    # A probe starts elsewhere than the claims that the options were written for.
+    # A probe starts elsewhere than the laws that the options were written for.
     if not options or not llbc.exists() or cfg.get("probe"):
         return
     for option, near in unmatched_patterns(options, json.loads(llbc.read_bytes())["translated"]):
@@ -2920,7 +2920,7 @@ def warn_unmatched(cfg, llbc):
 def production_functions(out, directory, paths, cfg):
     """The production functions of the Rust files paths of directory, by file: dicts of name (as
     coverage displays it), start and end (lines), is_async, kind (fn, method or trait) and modules
-    (the inline modules around it) and digest (of its tokens without comments). Files of formal modules, tests and benchmarks have none."""
+    (the inline modules around it) and digest (of its tokens without comments). Files of lawful modules, tests and benchmarks have none."""
     found = {}
     if not paths:
         return found
@@ -2968,8 +2968,8 @@ def changed_lines(root, base, head):
 
 
 def read_traces(out):
-    """The traces that cargo lawful coverage left: the functions each claim reaches, and how each
-    claim is linked to production."""
+    """The traces that cargo lawful coverage left: the functions each law reaches, and how each
+    law is linked to production."""
     rows, links = [], {}
     for path in sorted((out / "coverage").glob("*.tsv")):
         if path.name == "public.tsv":
@@ -2982,13 +2982,13 @@ def read_traces(out):
         for line in path.read_text().splitlines():
             fields = line.split("\t")
             if len(fields) == 7 and fields[4].isdigit() and fields[5].isdigit():
-                rows.append(dict(module=module, claim=fields[0], rust=fields[2], file=fields[3],
+                rows.append(dict(module=module, law=fields[0], rust=fields[2], file=fields[3],
                                  start=int(fields[4]), stop=int(fields[5])))
     return rows, links
 
 
 def reaching(function, path, rows, exact):
-    """The claims whose trace reaches the function of path: by its lines if the traces are of this
+    """The laws whose trace reaches the function of path: by its lines if the traces are of this
     source, and otherwise by its name and the name of its type."""
     simple = function["name"].rsplit("::", 1)[-1]
     owner = re.match(r"<?(\w+)", function["name"])[1] if function["kind"] == "method" else ""
@@ -3001,12 +3001,12 @@ def reaching(function, path, rows, exact):
         else:
             hit = row["rust"].rsplit("::", 1)[-1] == simple and owner in row["rust"]
         if hit:
-            found.add((row["module"], row["claim"]))
+            found.add((row["module"], row["law"]))
     return sorted(found)
 
 
 def impact(root, out, cfg, revisions, current, as_json):
-    """Report the production functions that differ between two revisions, and for each the claims
+    """Report the production functions that differ between two revisions, and for each the laws
     that reach it, how they are linked to production, or that none does."""
     base, _, head = revisions.partition("..")
     changed = changed_lines(root, base, head or None)
@@ -3041,22 +3041,22 @@ def impact(root, out, cfg, revisions, current, as_json):
             if (path, *function["modules"], function["name"], function["digest"]) in old:
                 comments += any(touched)
                 continue
-            claims = reaching(function, path, rows, exact)
-            # A model of the function that claims run, which only tests compare with it.
-            tested = sorted(claim for (_, claim), link in links.items() if any(
+            laws = reaching(function, path, rows, exact)
+            # A model of the function that laws run, which only tests compare with it.
+            tested = sorted(law for (_, law), link in links.items() if any(
                 part.strip().endswith("TESTED ONLY") and f"`{function['name']}`" in part
                 for part in link.split(";")))
             through = {}
             for refinement in refinements:
-                if (refinement["module"], refinement["claim"]) in claims:
-                    mark = f"(`{refinement['claim']}`)"
-                    through[refinement["claim"]] = sorted(
-                        claim for (module, claim), link in links.items()
+                if (refinement["module"], refinement["law"]) in laws:
+                    mark = f"(`{refinement['law']}`)"
+                    through[refinement["law"]] = sorted(
+                        law for (module, law), link in links.items()
                         if module == refinement["module"] and mark in link)
             report.append(dict(
                 function=function["name"], file=path, lines=[function["start"], function["end"]],
                 is_async=function["is_async"], tested=tested,
-                claims=[dict(module=m, claim=c, link=links.get((m, c), "")) for m, c in claims],
+                laws=[dict(module=m, law=c, link=links.get((m, c), "")) for m, c in laws],
                 through=through))
     outside = sorted(path for path in changed if path not in listed)
     if as_json:
@@ -3066,45 +3066,45 @@ def impact(root, out, cfg, revisions, current, as_json):
                               other_files=outside),
                          indent=2))
         return
-    reached = [r for r in report if r["claims"]]
-    unreached = [r for r in report if not r["claims"]]
+    reached = [r for r in report if r["laws"]]
+    unreached = [r for r in report if not r["laws"]]
     print(f"{len(report)} production functions differ between {base} and {head or 'the working tree'}, "
           f"in {len({r['file'] for r in report})} files"
           + (f" ({comments} more only in comments)" if comments else ""))
     if not rows:
-        print("No traces of claims: run cargo lawful check and cargo lawful coverage to learn which "
-              "claims reach them.")
+        print("No traces of laws: run cargo lawful check and cargo lawful coverage to learn which "
+              "laws reach them.")
     elif not exact:
-        print("The traces of claims are not of this source: functions are matched by name. Run cargo "
+        print("The traces of laws are not of this source: functions are matched by name. Run cargo "
               "lawful check and cargo lawful coverage for the lines.")
 
     def where(r):
         return f"{r['file']}:{r['lines'][0]}-{r['lines'][1]}"
 
     if reached:
-        print("\nReached by claims (prove these again, and see whether their statements still say enough):")
+        print("\nReached by laws (prove these again, and see whether their statements still say enough):")
     for r in reached:
         print(f"  {r['function']}  {where(r)}")
-        for module in sorted({c["module"] for c in r["claims"]}):
-            names = [c["claim"] for c in r["claims"] if c["module"] == module]
-            print(f"    {len(names)} claim{'s'[:len(names) != 1]} of {module} run{'s'[:len(names) == 1]} it: "
+        for module in sorted({c["module"] for c in r["laws"]}):
+            names = [c["law"] for c in r["laws"] if c["module"] == module]
+            print(f"    {len(names)} law{'s'[:len(names) != 1]} of {module} run{'s'[:len(names) == 1]} it: "
                   f"{', '.join(names)}")
-        for claim, dependents in r["through"].items():
+        for law, dependents in r["through"].items():
             if dependents:
-                print(f"    {len(dependents)} more rely on it through the refinement {claim}: "
+                print(f"    {len(dependents)} more rely on it through the refinement {law}: "
                       f"{', '.join(dependents)}")
     if unreached:
-        print("\nReached by no claim (candidates for a new claim: cargo lawful probe <file>:<line> tells "
+        print("\nReached by no law (candidates for a new law: cargo lawful probe <file>:<line> tells "
               "whether one extracts):")
     for r in unreached:
         print(f"  {r['function']}  {where(r)}{'  async' if r['is_async'] else ''}")
         if r["tested"]:
-            print(f"    only tests compare it with the model that {len(r['tested'])} claims run: "
+            print(f"    only tests compare it with the model that {len(r['tested'])} laws run: "
                   f"{', '.join(r['tested'])}")
     if removed:
-        print("\nNo longer there (a claim or a model that named one is out of date): " + ", ".join(removed))
+        print("\nNo longer there (a law or a model that named one is out of date): " + ", ".join(removed))
     if outside:
-        print("\nOther Rust files that differ (formal modules, tests, or without a function that "
+        print("\nOther Rust files that differ (lawful modules, tests, or without a function that "
               "differs): " + ", ".join(outside))
 
 
@@ -3188,7 +3188,7 @@ def method_start(root, out, cfg, package, function):
 
 
 def probe(root, out, cfg, metadata, target, selected, part):
-    """Extract one function without a claim about it, and report what it takes: whether Charon,
+    """Extract one function without a law about it, and report what it takes: whether Charon,
     Aeneas and Lean accept it, which options that needed, and which functions it calls stay
     opaque. It writes beside the extraction of the package, not over it."""
     package, pattern, function = probe_pattern(root, out, cfg, metadata, target, selected)
@@ -3201,7 +3201,7 @@ def probe(root, out, cfg, metadata, target, selected, part):
                "expect a failure, or a function left without a body", "1;33")
     entry = dict(package=name + PROBE, cargo=package["name"], crate=package["crate"],
                  manifest=package["manifest_path"], lib=camel(package["crate"]) + "Probe",
-                 impls=[], contracts=[], claims=[dict(module=pattern, claims=[], assumes={})])
+                 impls=[], contracts=[], laws=[dict(module=pattern, laws=[], assumes={})])
     # Each probe derives its options afresh: those that another function needed are not its own.
     saved = load(out / "derived.json")
     if saved and saved.get("charon", {}).pop(entry["package"], None) is not None:
@@ -3252,7 +3252,7 @@ def probe(root, out, cfg, metadata, target, selected, part):
     for option in derived:
         status("Needed", option, "1;33")
     left = opaque_functions(out, entry)
-    # Those of the crate first: its own code is what a claim about it most likely reads.
+    # Those of the crate first: its own code is what a law about it most likely reads.
     left.sort(key=lambda item: (not item.startswith(package["crate"] + "::"), item))
     for item in left[:12]:
         status("Opaque", item, "1;33")
@@ -3265,7 +3265,7 @@ def probe(root, out, cfg, metadata, target, selected, part):
         status("Note", f"Aeneas left {sorries} sorry in {generated / 'Funs.lean'}: bodies it could not "
                "translate", "1;33")
     if not bodies:
-        raise ValueError(f"{pattern} is translated without a body: no claim can read what it does")
+        raise ValueError(f"{pattern} is translated without a body: no law can read what it does")
     status("Extracts", f"{pattern}: {len(bodies)} of {len(targets)} functions it names have a body, with "
            f"{len(decls)} functions in all, {len(left)} of them opaque (see {generated})")
     return True
@@ -3363,7 +3363,7 @@ def proofs_dir(root, given):
 def main():
     parser = argparse.ArgumentParser(prog="cargo lawful", description=__doc__)
     parser.add_argument("--version", action="version", version=f"cargo lawful {VERSION}")
-    parser.add_argument("action", choices=["init", "track-claims", "status", "extract", "prove",
+    parser.add_argument("action", choices=["init", "track-laws", "status", "extract", "prove",
                                            "check", "coverage", "lint", "impact", "probe"])
     parser.add_argument("linters", nargs="*", metavar="ARG",
                         help=f"with lint: the linters to run, of {', '.join(LINTERS)}; default: all "
@@ -3374,20 +3374,20 @@ def main():
                         help="a workspace package (repeatable); default: the whole workspace")
     parser.add_argument("--part", action="append", metavar="NAME",
                         help="only the part NAME of [package.<name>.part.NAME] (repeatable)")
-    parser.add_argument("--claim", metavar="NAME",
-                        help="only the package or part that holds the claim NAME (or its full path), "
+    parser.add_argument("--law", metavar="NAME",
+                        help="only the package or part that holds the law NAME (or its full path), "
                         "and only its verdict")
     parser.add_argument("--module", metavar="NAME",
                         help="with prove: build only the module <Lib>.NAME of the proofs, such as "
-                        "Holds, which is quick and checks no claim")
+                        "Holds, which is quick and checks no law")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--artifacts", type=Path,
                         help="the directory of the proofs: those of a package are the Lean library "
                         "<dir>/<Lib>, written there when it has none; default: artifacts of "
                         "lawful.toml, relative to the workspace root")
-    parser.add_argument("--claims-module", default=CLAIMS_MODULE,
-                        help="the module whose functions returning bool are claims, by the end of "
-                        f"its path (default: {CLAIMS_MODULE})")
+    parser.add_argument("--laws-module", default=LAWS_MODULE,
+                        help="the module whose functions returning bool are laws, by the end of "
+                        f"its path (default: {LAWS_MODULE})")
     parser.add_argument("--models", type=Path, metavar="DIR", action="append",
                         help="a directory of models of dependencies in safe Rust, one crate per "
                         "model (or in its subdirectory models/); repeatable, no two may model the "
@@ -3397,8 +3397,8 @@ def main():
     parser.add_argument("--json", action="store_true", help="print the result as JSON on stdout")
     group = parser.add_argument_group("coverage")
     mode = group.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true", help="reject stale claim documentation")
-    mode.add_argument("--write", action="store_true", help="refresh generated claim documentation")
+    mode.add_argument("--check", action="store_true", help="reject stale law documentation")
+    mode.add_argument("--write", action="store_true", help="refresh generated law documentation")
     mode.add_argument("--reverse", action="store_true", help="trace public callers with Dylint")
     group.add_argument("--only", default="", help="source path prefix for --reverse")
     group.add_argument("--public", action="store_true", help="require public entrypoints")
@@ -3408,7 +3408,7 @@ def main():
     group.add_argument("--pr", metavar="REV",
                        help="with lint diff: production must be that of the baseline after the changes "
                        "of the commit REV, or of the range A..B, as when a pull request is applied to "
-                       "a branch that holds formal modules")
+                       "a branch that holds lawful modules")
     args = parser.parse_args(sys.argv[2:] if sys.argv[1:2] == ["lawful"] else None)
     if args.action != "coverage" and (args.check or args.write or args.reverse or args.only or args.public):
         parser.error("coverage options require the coverage command")
@@ -3424,8 +3424,8 @@ def main():
         parser.error("probe takes one argument: <file>:<line>, or a pattern with -p")
     if args.module and args.action != "prove":
         parser.error("--module requires the prove command")
-    if (args.part or args.claim) and args.action in ("init", "track-claims", "lint", "impact"):
-        parser.error(f"--part and --claim do not apply to {args.action}")
+    if (args.part or args.law) and args.action in ("init", "track-laws", "lint", "impact"):
+        parser.error(f"--part and --law do not apply to {args.action}")
     if args.only and not args.reverse:
         parser.error("--only requires --reverse")
     if args.action == "coverage" and (args.json or (args.reverse and args.public)):
@@ -3457,7 +3457,7 @@ def main():
             try:
                 full = resolve(root, metadata, with_models(config(root), args.models))
                 current = pipeline("coverage", root, out, full, args.package, metadata,
-                                   proofs_dir(root, args.artifacts), args.claims_module)["extracted"]
+                                   proofs_dir(root, args.artifacts), args.laws_module)["extracted"]
             except (OSError, ValueError, KeyError, subprocess.CalledProcessError):
                 pass
             impact(root, out, cfg, revisions, current, args.json)
@@ -3473,19 +3473,19 @@ def main():
     if artifacts.is_relative_to(out) or out.is_relative_to(artifacts) or root.is_relative_to(artifacts):
         raise ValueError("--artifacts must be a directory of its own, apart from the output "
                          "directory and containing no workspace")
-    if not re.fullmatch(r"\w+(::\w+)*", args.claims_module):
-        raise ValueError(f"--claims-module: not a module path: {args.claims_module!r}")
+    if not re.fullmatch(r"\w+(::\w+)*", args.laws_module):
+        raise ValueError(f"--laws-module: not a module path: {args.laws_module!r}")
     with own(out).open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         LOG = out / "lawful.log"
         LOG.write_text("")
         if args.action == "init":
-            init(root, out, metadata, args.package, artifacts, args.claims_module, args.models)
+            init(root, out, metadata, args.package, artifacts, args.laws_module, args.models)
             status("Finished", f"init (log: {LOG})")
             return
         if args.action == "coverage":
             result = pipeline("coverage", root, out, cfg, args.package, metadata, artifacts,
-                              args.claims_module, args.part, args.claim)
+                              args.laws_module, args.part, args.law)
             if not result["extracted"]:
                 raise ValueError("missing or stale extraction: rerun extract")
             before = source_inputs(root, out, artifacts)
@@ -3497,16 +3497,16 @@ def main():
                     restamp(root, out, artifacts, before, apart)
             return
         result = pipeline(args.action, root, out, cfg, args.package, metadata, artifacts,
-                          args.claims_module, args.part, args.claim, args.module)
+                          args.laws_module, args.part, args.law, args.module)
         if args.json:
             print(json.dumps(dict(result, output=str(out)), indent=2))
-        elif args.action == "track-claims":
+        elif args.action == "track-laws":
             for entry in result["packages"]:
                 for impl in entry["impls"]:
                     status("Found", f"{impl['trait'].split('::')[-1]} for {impl['implementation']}")
-                for module in entry["claims"]:
-                    for claim in module["claims"]:
-                        status("Found", f"claim {module['module']}::{claim}")
+                for module in entry["laws"]:
+                    for law in module["laws"]:
+                        status("Found", f"law {module['module']}::{law}")
         elif args.action == "status":
             for key in ("extracted", "proved"):
                 good = result[key]

@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
-"""Check that formal modules follow one file layout.
+"""Check that lawful modules follow one file layout.
 
-A formal module states the claims that cargo lawful proves in Lean: a formal.rs beside the code under
-proof, with its files in formal/. Aeneas names every extracted function after its module path, so the
+A lawful module states the laws that cargo lawful proves in Lean: a lawful.rs beside the code under
+proof, with its files in lawful/. Aeneas names every extracted function after its module path, so the
 layout is also how the proofs name what they prove.
 
 Rules
 -----
-1. A formal/ directory sits beside a formal.rs that declares its files, and a formal.rs has a
-   formal/ directory beside it.
-2. The files of formal/ are named for their role: claims.rs (required unless environment.rs is
+1. A lawful/ directory sits beside a lawful.rs that declares its files, and a lawful.rs has a
+   lawful/ directory beside it.
+2. The files of lawful/ are named for their role: laws.rs (required unless environment.rs is
    the only file), and optionally environment.rs, fuzz.rs and tests.rs. What the adversary
-   controls, if anything, is claims/attacker.rs (or claims/attacker/), and nowhere else.
+   controls, if anything, is laws/attacker.rs (or laws/attacker/), and nowhere else.
 3. A file that outgrows itself becomes a directory of the same name beside it: environment.rs
    declares the files of environment/, which are named for what they hold, such as
    environment/model.rs (never environment_model.rs).
 4. Every file is declared by its parent as #[path = "<parent>/<name>.rs"] mod <name>;, so a
    file's name is its module's name. No mod.rs, no undeclared file, and no file module without
-   #[path]. A formal module may share the model of another one: the path of model.rs may lead to
-   the environment/model.rs of another formal/ directory.
+   #[path]. A lawful module may share the model of another one: the path of model.rs may lead to
+   the environment/model.rs of another lawful/ directory.
 5. Names are snake_case.
-6. cargo lawful compiles a formal module with cfg(lawful): a #[cfg(...)] on the declaration of a
-   formal module (mod formal;) or of an import from one (use ...formal...;, other than its fuzz
-   glue) outside formal/, or on the stability_scope! around it, names lawful, so that extraction
+6. cargo lawful compiles a lawful module with cfg(lawful): a #[cfg(...)] on the declaration of a
+   lawful module (mod lawful;) or of an import from one (use ...lawful...;, other than its fuzz
+   glue) outside lawful/, or on the stability_scope! around it, names lawful, so that extraction
    never depends on a feature (features such as fuzz also compile Arbitrary derives, which
    Aeneas cannot translate).
-7. A formal module with claims allows dead code under cfg(lawful)
-   (#![cfg_attr(lawful, allow(dead_code))]): cargo lawful compiles it for the claims alone,
+7. A lawful module with laws allows dead code under cfg(lawful)
+   (#![cfg_attr(lawful, allow(dead_code))]): cargo lawful compiles it for the laws alone,
    without the tests and the fuzzer that call the rest, and the workspace denies warnings.
 8. In `lawful.toml`, the table of a package that has `-abstract-externals` has a comment that says
    "Assumption", which states what they assume.
@@ -41,10 +41,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROLES = ("claims", "environment", "fuzz", "tests")
-# The only place of the attacker, relative to formal/.
-ATTACKER = "claims"
-REQUIRED = ("claims",)
+ROLES = ("laws", "environment", "fuzz", "tests")
+# The only place of the attacker, relative to lawful/.
+ATTACKER = "laws"
+REQUIRED = ("laws",)
 NAME = re.compile(r"^[a-z][a-z0-9]*(_[a-z0-9]+)*$")
 # Outer attributes, then a file module declaration `mod name;`.
 DECLARATION = re.compile(
@@ -54,8 +54,8 @@ PATH = re.compile(r'#\[path\s*=\s*"([^"]*)"\]')
 # A cfg attribute, and the head of a stability_scope! block up to its opening brace.
 CFG = re.compile(r"#\[cfg\((.*?)\)\]\s*$", re.S)
 SCOPE = re.compile(r"stability_scope!\s*\(([^{]*)\{")
-# An import from a formal module, with its outer attributes.
-IMPORT = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?use\s+[^;]*\bformal\b[^;]*;")
+# An import from a lawful module, with its outer attributes.
+IMPORT = re.compile(r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?use\s+[^;]*\blawful\b[^;]*;")
 LAWFUL = re.compile(r"\blawful\b")
 
 
@@ -98,19 +98,19 @@ class Checker:
         self.problems.append(f"{self.rel(path)}: {message}")
 
     def shared_model(self, parent: Path, name: str, value: str) -> bool:
-        """Whether value leads from parent to the model, elsewhere, of another formal module."""
+        """Whether value leads from parent to the model, elsewhere, of another lawful module."""
         target = (parent.parent / value).resolve()
         return (
             name == "model"
             and value.startswith("../")
             and target.is_file()
-            and target.parts[-3:] == ("formal", "environment", "model.rs")
+            and target.parts[-3:] == ("lawful", "environment", "model.rs")
         )
 
     def directory(self, parent: Path, directory: Path, where: str):
         """Check directory, whose files parent (the .rs file beside it) declares.
 
-        where is the path of directory below formal/, empty for formal/ itself.
+        where is the path of directory below lawful/, empty for lawful/ itself.
         """
         top = where == ""
         roles = ", ".join(ROLES)
@@ -138,7 +138,7 @@ class Checker:
                     role = next((r for r in ROLES if entry.stem.startswith(r + "_")), None)
                     hint = f"; move it to {role}/{entry.stem[len(role) + 1:]}.rs" if role else ""
                     self.report(entry, f"not a role ({roles}){hint}")
-        # A module with only an environment, such as the shared hash model, has no claims.
+        # A module with only an environment, such as the shared hash model, has no laws.
         if top and set(files) != {"environment"}:
             for role in REQUIRED:
                 if role not in files:
@@ -189,15 +189,15 @@ def scopes(text: str) -> list[tuple[int, int, str]]:
 
 
 def gates(checker: Checker, path: Path):
-    """Rule 6: the cfg gates of formal modules and imports from them, outside formal/, name
+    """Rule 6: the cfg gates of lawful modules and imports from them, outside lawful/, name
     lawful."""
     text = stripped(path)
     blocks = scopes(text)
     items = [(m, m.group(1), f"mod {m.group(2)}") for m in DECLARATION.finditer(text)
-             if m.group(2) == "formal"]
-    # The fuzz glue of a formal module runs only under a fuzzer, which enables its features.
-    items += [(m, m.group(1), "an import from a formal module") for m in IMPORT.finditer(text)
-              if not re.search(r"\bformal::fuzz\b", m.group(0))]
+             if m.group(2) == "lawful"]
+    # The fuzz glue of a lawful module runs only under a fuzzer, which enables its features.
+    items += [(m, m.group(1), "an import from a lawful module") for m in IMPORT.finditer(text)
+              if not re.search(r"\blawful::fuzz\b", m.group(0))]
     for match, attrs, what in items:
         cfgs = [c for a in re.findall(r"#\[[^\]]*\]", attrs) for c in CFG.findall(a)]
         cfgs += [head for start, end, head in blocks if start < match.start() < end
@@ -231,26 +231,26 @@ def main() -> int:
     checker = Checker(root)
     files = source_files(root)
 
-    modules = sorted(p for p in files if p.name == "formal.rs")
+    modules = sorted(p for p in files if p.name == "lawful.rs")
     directories = set()
     for path in files:
         parts = path.relative_to(root).parts[:-1]
-        if "formal" in parts:
-            directories.add(root.joinpath(*parts[: parts.index("formal") + 1]))
+        if "lawful" in parts:
+            directories.add(root.joinpath(*parts[: parts.index("lawful") + 1]))
     for directory in sorted(directories):
-        if not (directory.parent / "formal.rs").is_file():
-            checker.report(directory, "no formal.rs beside it")
+        if not (directory.parent / "lawful.rs").is_file():
+            checker.report(directory, "no lawful.rs beside it")
     for module in modules:
-        directory = module.parent / "formal"
-        if (directory / "claims.rs").is_file() and \
+        directory = module.parent / "lawful"
+        if (directory / "laws.rs").is_file() and \
                 "#![cfg_attr(lawful, allow(dead_code))]" not in module.read_text():
             checker.report(module, "needs #![cfg_attr(lawful, allow(dead_code))]")
         if directory.is_dir():
             checker.directory(module, directory, "")
         else:
-            checker.report(module, "no formal/ directory beside it")
+            checker.report(module, "no lawful/ directory beside it")
     for path in files:
-        if "formal" not in path.relative_to(root).parts[:-1] and path.name != "formal.rs":
+        if "lawful" not in path.relative_to(root).parts[:-1] and path.name != "lawful.rs":
             gates(checker, path)
     check_abstract_externals(checker, root)
 
@@ -258,11 +258,11 @@ def main() -> int:
         print(problem, file=sys.stderr)
     if checker.problems:
         print(
-            f"{len(checker.problems)} formal layout problem(s)",
+            f"{len(checker.problems)} lawful layout problem(s)",
             file=sys.stderr,
         )
         return 1
-    print(f"{len(modules)} formal modules follow the layout")
+    print(f"{len(modules)} lawful modules follow the layout")
     return 0
 
 

@@ -1,53 +1,53 @@
 #!/usr/bin/env python3
-"""Report how every formal claim is linked to the public library functions of production.
+"""Report how every lawful law is linked to the public library functions of production.
 
 Inputs:
-  --claims       TARGET=TSV pairs: the #claim_coverage output of the claims module TARGET, which lists
-                 every extracted function each claim reaches and the functions each of them calls
-  --rustdoc      rustdoc JSON of each crate of the repository whose functions a claim may call
+  --laws       TARGET=TSV pairs: the #law_coverage output of the laws module TARGET, which lists
+                 every extracted function each law reaches and the functions each of them calls
+  --rustdoc      rustdoc JSON of each crate of the repository whose functions a law may call
   --config       lawful.toml, whose table [coverage] lists:
-                 exceptions   the claims allowed to call no public library function
+                 exceptions   the laws allowed to call no public library function
                  refinements  the proven refinement bridges linking a formal model function to a public
                               library function
                  models       the other functions of the files that hold a model, and what they stand for
 
-A claim's production frontier is what the claim and its plumbing reach first outside the formal
-modules: starting from the claim, the walk goes through every function defined in a formal module
-(formal.rs or formal/) whose role (trusted.py) is not an assumption, so the claims, terms and
-inputs, the environment's harness and extract, and any other formal file, and stops at the first
+A law's production frontier is what the law and its plumbing reach first outside the lawful
+modules: starting from the law, the walk goes through every function defined in a lawful module
+(lawful.rs or lawful/) whose role (trusted.py) is not an assumption, so the laws, terms and
+inputs, the environment's harness and extract, and any other lawful file, and stops at the first
 function defined anywhere else. It neither enters nor counts a function of an assumption, the
-attacker (claims/attacker.rs, claims/attacker/) or the model (environment/model, the shared
+attacker (laws/attacker.rs, laws/attacker/) or the model (environment/model, the shared
 hash model environment.rs): what only the model calls is what the model assumes, not what the
-claim runs. A public library
+law runs. A public library
 function is a function, method or trait method that downstream users of its crate can call: one
 that rustdoc documents for the crate, with its default features, so reachable through public
 paths from the crate root (re-exports included, `#[doc(hidden)]` items excluded), including the
 methods of the trait implementations it documents. A frontier function is matched to rustdoc by
 file, name and lines.
 
-A claim passes if its frontier holds a public library function (directly or through a proved
-refinement bridge). A claim that does not is an error unless the exceptions list it. A listed exception that passes or does not exist is an error too.
+A law passes if its frontier holds a public library function (directly or through a proved
+refinement bridge). A law that does not is an error unless the exceptions list it. A listed exception that passes or does not exist is an error too.
 
-A claim may also run a model of a public function that no claim proves to match it. An entry of the
-models names such functions of a formal module by what they stand for:
+A law may also run a model of a public function that no law proves to match it. An entry of the
+models names such functions of a lawful module by what they stand for:
   tested     a public library function, which only tests compare it with
   unlinked   no public function
   helpers    a part of a model, which does not stand for production on its own
-Models are found by a walk like the frontier's, which goes through every formal function and stops
+Models are found by a walk like the frontier's, which goes through every lawful function and stops
 at a model of a public function, as what that model calls is its own business. A model file is one
 that holds a function of the refinements, or one that the models link. Every function of a
-model file that formal code of another file calls has to be in one of the two lists, so that a new
+model file that lawful code of another file calls has to be in one of the two lists, so that a new
 model cannot go unnoticed. The script cannot tell whether a test compares the two: a reviewer has to.
 
-With --write, the script writes a generated `/// Link to production: ...` line into each claim's
+With --write, the script writes a generated `/// Link to production: ...` line into each law's
 doc comment (immediately before `/// Depends ...`, matching trusted.py). With --check, it fails
 if any such line is missing or stale. The line has up to four parts:
-  calls F                     the claim runs production's F
-  F proved (C)                the claim runs a model that the refinement claim C proves to match F
-  F TESTED ONLY               the claim runs a model that only tests compare with F
-  M MODEL ONLY                the claim runs the model M, which stands for no public function
+  calls F                     the law runs production's F
+  F proved (C)                the law runs a model that the refinement law C proves to match F
+  F TESTED ONLY               the law runs a model that only tests compare with F
+  M MODEL ONLY                the law runs the model M, which stands for no public function
 
-The script prints the same for every claim, and writes it as TSV with --tsv.
+The script prints the same for every law, and writes it as TSV with --tsv.
 """
 
 import argparse
@@ -60,11 +60,11 @@ import sys
 import tomllib
 from pathlib import Path
 
-# trusted.py classifies the files of a formal module; python3 -I leaves this directory off the path.
+# trusted.py classifies the files of a lawful module; python3 -I leaves this directory off the path.
 # Importing it writes no __pycache__ into the repository.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from trusted import GROUPS, MARKER as DEPENDS_MARKER, ROOT, is_formal, repo_path, role  # noqa: E402
+from trusted import GROUPS, MARKER as DEPENDS_MARKER, ROOT, is_lawful, repo_path, role  # noqa: E402
 
 # The roles whose functions the walk to the frontier neither enters nor counts.
 ASSUMPTIONS = GROUPS["assumptions"]
@@ -209,30 +209,30 @@ class Crate:
         return None
 
 
-def read_claims(pairs):
-    """For each (target, claim): its file, its Lean name and, by Lean name, what it reaches."""
-    claims = {}
+def read_laws(pairs):
+    """For each (target, law): its file, its Lean name and, by Lean name, what it reaches."""
+    laws = {}
     for pair in pairs:
         target, tsv = pair.split("=", 1)
         for row in open(tsv):
             fields = row.rstrip("\n").split("\t")
             if len(fields) != 7:
                 continue
-            claim, lean, rust, file, lo, hi, calls = fields
+            law, lean, rust, file, lo, hi, calls = fields
             path = repo_path(target, file)
-            # #claim_coverage prints each claim before what it reaches.
-            if rust.endswith(f"::claims::{claim}") and path and is_formal(path):
-                if (target, claim) in claims:
-                    sys.exit(f"{tsv}: {claim} appears twice")
-                claims[(target, claim)] = (path, lean, {})
-            if (target, claim) not in claims:
-                sys.exit(f"{tsv}: a row of {claim} precedes the claim's own row")
-            claims[(target, claim)][2][lean] = (rust, path, int(lo), int(hi), calls.split())
-    return claims
+            # #law_coverage prints each law before what it reaches.
+            if rust.endswith(f"::laws::{law}") and path and is_lawful(path):
+                if (target, law) in laws:
+                    sys.exit(f"{tsv}: {law} appears twice")
+                laws[(target, law)] = (path, lean, {})
+            if (target, law) not in laws:
+                sys.exit(f"{tsv}: a row of {law} precedes the law's own row")
+            laws[(target, law)][2][lean] = (rust, path, int(lo), int(hi), calls.split())
+    return laws
 
 
 def frontier(root, reached):
-    """The functions outside the formal modules that `root` reaches first, through formal ones
+    """The functions outside the lawful modules that `root` reaches first, through lawful ones
     other than the assumptions (attacker and model)."""
     seen, stack, out = {root}, [root], []
     while stack:
@@ -241,7 +241,7 @@ def frontier(root, reached):
                 continue
             seen.add(callee)
             path = reached[callee][1]
-            if path and is_formal(path):
+            if path and is_lawful(path):
                 if role(path) not in ASSUMPTIONS:
                     stack.append(callee)
             else:
@@ -251,7 +251,7 @@ def frontier(root, reached):
 
 def models_run(root, reached, known):
     """The names in `known` of the model functions that `root` runs. The walk goes through every
-    formal function, and stops at one that `known` maps to a public function."""
+    lawful function, and stops at one that `known` maps to a public function."""
     seen, stack, out = {root}, [root], set()
     while stack:
         for callee in reached[stack.pop()][4]:
@@ -259,7 +259,7 @@ def models_run(root, reached, known):
                 continue
             seen.add(callee)
             path = reached[callee][1]
-            if not path or not is_formal(path):
+            if not path or not is_lawful(path):
                 continue
             name = "::".join(strip(reached[callee][0]))
             if name in known:
@@ -271,11 +271,11 @@ def models_run(root, reached, known):
 
 
 def undeclared(reached, files, declared):
-    """The functions of the model files `files` that formal code of another file calls and that are
+    """The functions of the model files `files` that lawful code of another file calls and that are
     not in `declared`. Types, constants and trait implementations stand for no function."""
     out = set()
     for _, path, _, _, calls in reached.values():
-        if not path or not is_formal(path):
+        if not path or not is_lawful(path):
             continue
         for callee in calls:
             rust, file = reached[callee][:2]
@@ -287,7 +287,7 @@ def undeclared(reached, files, declared):
 
 
 def link(direct, proved, tested, unlinked, reason):
-    """The text that says how a claim is linked to production."""
+    """The text that says how a law is linked to production."""
     parts = []
     if direct:
         parts.append("calls " + ", ".join(f"`{f}`" for f in sorted(direct)))
@@ -303,14 +303,14 @@ def link(direct, proved, tested, unlinked, reason):
     return "; ".join(parts)
 
 
-def update(path, claim, text_of_link, write):
-    """Set the claim's `/// Link to production:` doc line; returns whether it already matched."""
+def update(path, law, text_of_link, write):
+    """Set the law's `/// Link to production:` doc line; returns whether it already matched."""
     full = os.path.join(ROOT, path)
     text = open(full).readlines()
-    sig = re.compile(rf"^\s*(pub(\([^)]*\))?\s+)?(const\s+)?fn {re.escape(claim)}\b")
+    sig = re.compile(rf"^\s*(pub(\([^)]*\))?\s+)?(const\s+)?fn {re.escape(law)}\b")
     starts = [i for i, line in enumerate(text) if sig.match(line)]
     if len(starts) != 1:
-        sys.exit(f"{path}: expected one definition of {claim}, found {len(starts)}")
+        sys.exit(f"{path}: expected one definition of {law}, found {len(starts)}")
     fn_i = starts[0]
     end = fn_i
     while end > 0 and text[end - 1].lstrip().startswith("#["):
@@ -319,7 +319,7 @@ def update(path, claim, text_of_link, write):
     while start > 0 and text[start - 1].lstrip().startswith("///"):
         start -= 1
     if start == end:
-        sys.exit(f"{path}: {claim} has no doc comment")
+        sys.exit(f"{path}: {law} has no doc comment")
     indent = re.match(r"^\s*", text[end - 1]).group(0)
     line = f"{indent}/// Link to production: {text_of_link}.\n"
     # Place before `/// Depends ...` if present, otherwise at the end of the doc comment.
@@ -338,9 +338,9 @@ def update(path, claim, text_of_link, write):
 
 
 def read_policy(path):
-    """What [coverage] of lawful.toml, which cargo-lawful validated, says about claims:
-    exceptions   (module, claim) -> reason
-    refinements  [(module, claim, model function, public function)]
+    """What [coverage] of lawful.toml, which cargo-lawful validated, says about laws:
+    exceptions   (module, law) -> reason
+    refinements  [(module, law, model function, public function)]
     models       (module, model function) -> the public function it stands for, "-" or "helper" """
     with open(path, "rb") as file:
         coverage = tomllib.load(file).get("coverage", {})
@@ -352,46 +352,46 @@ def read_policy(path):
         out[key] = value
 
     for entry in coverage.get("exceptions", []):
-        for claim in entry["claims"]:
-            add(exceptions, (entry["module"], claim), entry["reason"])
+        for law in entry["laws"]:
+            add(exceptions, (entry["module"], law), entry["reason"])
     for entry in coverage.get("models", []):
         for pair in entry.get("tested", []):
             add(models, (entry["module"], pair["model"]), pair["function"])
         for key, stands in (("unlinked", "-"), ("helpers", "helper")):
             for model in entry.get(key, []):
                 add(models, (entry["module"], model), stands)
-    refinements = [(e["module"], e["claim"], e["model"], e["function"])
+    refinements = [(e["module"], e["law"], e["model"], e["function"])
                    for e in coverage.get("refinements", [])]
     return exceptions, refinements, models
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--claims", nargs="+", required=True, metavar="TARGET=TSV")
+    parser.add_argument("--laws", nargs="+", required=True, metavar="TARGET=TSV")
     parser.add_argument("--rustdoc", nargs="+", required=True, metavar="JSON")
     parser.add_argument("--config", help="the lawful.toml whose [coverage] lists the exceptions, refinements and models")
     parser.add_argument("--partial", action="store_true")
-    parser.add_argument("--tsv", help="write each claim's link to production here")
+    parser.add_argument("--tsv", help="write each law's link to production here")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--write", action="store_true", help="update each claim's Link to production doc line")
-    mode.add_argument("--check", action="store_true", help="fail if any claim's Link to production doc line is stale")
+    mode.add_argument("--write", action="store_true", help="update each law's Link to production doc line")
+    mode.add_argument("--check", action="store_true", help="fail if any law's Link to production doc line is stale")
     args = parser.parse_args()
 
     public = {}
     for path in args.rustdoc:
         doc = json.load(open(path))
         public[doc["index"][str(doc["root"])]["name"]] = Crate(doc)
-    claims = read_claims(args.claims)
+    laws = read_laws(args.laws)
     exceptions, refinements, models = read_policy(args.config) if args.config else ({}, [], {})
     if args.partial:
-        modules = {pair.split("=", 1)[0] for pair in args.claims}
+        modules = {pair.split("=", 1)[0] for pair in args.laws}
         exceptions = {key: reason for key, reason in exceptions.items() if key[0] in modules}
         refinements = [row for row in refinements if row[0] in modules]
         models = {key: stands for key, stands in models.items() if key[0] in modules}
     errors, rows = [], []
 
     direct_public = {}
-    for (target, claim), (path, root, reached) in sorted(claims.items()):
+    for (target, law), (path, root, reached) in sorted(laws.items()):
         found = set()
         for function in frontier(root, reached):
             file = function[1]
@@ -399,35 +399,35 @@ def main():
                 continue
             crate = crate_of(file)
             if crate not in public:
-                errors.append(f"{target} {claim}: calls {function[0]} of {file}, whose crate "
+                errors.append(f"{target} {law}: calls {function[0]} of {file}, whose crate "
                               f"{crate} has no rustdoc (add the package to coverage.packages)")
                 continue
             display = public[crate].find(function)
             if display:
                 found.add(display)
-        direct_public[(target, claim)] = found
+        direct_public[(target, law)] = found
 
     bridges = collections.defaultdict(lambda: collections.defaultdict(list))
-    for target, ref_claim, model_fn, pub_display in refinements:
-        if (target, ref_claim) not in claims:
-            errors.append(f"{target} {ref_claim}: listed as a refinement bridge, but there is no such claim")
+    for target, ref_law, model_fn, pub_display in refinements:
+        if (target, ref_law) not in laws:
+            errors.append(f"{target} {ref_law}: listed as a refinement bridge, but there is no such law")
             continue
-        if pub_display not in direct_public[(target, ref_claim)]:
-            errors.append(f"{target} {ref_claim}: refinement bridge claims {pub_display}, "
-                          f"but frontier calls {sorted(direct_public[(target, ref_claim)])}")
+        if pub_display not in direct_public[(target, ref_law)]:
+            errors.append(f"{target} {ref_law}: refinement bridge laws {pub_display}, "
+                          f"but frontier calls {sorted(direct_public[(target, ref_law)])}")
             continue
-        reached_rust = {"::".join(strip(f[0])) for f in claims[(target, ref_claim)][2].values()}
+        reached_rust = {"::".join(strip(f[0])) for f in laws[(target, ref_law)][2].values()}
         if model_fn not in reached_rust:
-            errors.append(f"{target} {ref_claim}: refinement bridge names {model_fn}, "
-                          "which the claim does not reach")
+            errors.append(f"{target} {ref_law}: refinement bridge names {model_fn}, "
+                          "which the law does not reach")
             continue
-        bridges[target][model_fn].append((pub_display, ref_claim))
+        bridges[target][model_fn].append((pub_display, ref_law))
 
     displays = {name for crate in public.values() for fns in crate.functions.values()
                 for *_, name in fns}
-    targets = {target for target, _ in claims}
+    targets = {target for target, _ in laws}
     for target in sorted({target for target, _ in models} - targets):
-        errors.append(f"{target}: coverage.models names it, but it has no claims")
+        errors.append(f"{target}: coverage.models names it, but it has no laws")
     known, files = {}, {}
     for target in targets:
         listed = {model: stands for (module, model), stands in models.items() if module == target}
@@ -440,59 +440,59 @@ def main():
         known[target] = {model: True for model in bridges[target]}
         known[target].update({model: stands != "-" for model, stands in listed.items() if stands != "helper"})
         paths = collections.defaultdict(set)
-        for (module, _), (_, _, reached) in claims.items():
+        for (module, _), (_, _, reached) in laws.items():
             if module == target:
                 for rust, path, *_ in reached.values():
                     paths["::".join(strip(rust))].add(path)
-        errors.extend(f"{target}: coverage.models lists {model}, which no claim reaches"
+        errors.extend(f"{target}: coverage.models lists {model}, which no law reaches"
                       for model in sorted(set(listed) - set(paths)))
         files[target] = {path for model in known[target] for path in paths.get(model, ()) if path}
         declared, missing = set(bridges[target]) | set(listed), set()
-        for (module, _), (_, _, reached) in claims.items():
+        for (module, _), (_, _, reached) in laws.items():
             if module == target:
                 missing |= undeclared(reached, files[target], declared)
-        errors.extend(f"{target}: claims run {model} of a model file, which neither the refinements nor "
+        errors.extend(f"{target}: laws run {model} of a model file, which neither the refinements nor "
                       "coverage.models lists" for model in sorted(missing))
 
-    print("How each claim is linked to the public library functions of production.")
+    print("How each law is linked to the public library functions of production.")
     kinds = collections.Counter()
-    for (target, claim), (path, root, reached) in sorted(claims.items()):
-        direct = direct_public[(target, claim)]
+    for (target, law), (path, root, reached) in sorted(laws.items()):
+        direct = direct_public[(target, law)]
         proved, tested, unlinked = collections.defaultdict(set), set(), set()
         for model in models_run(root, reached, known[target]):
             if model in bridges[target]:
-                for pub_display, ref_claim in bridges[target][model]:
-                    # A claim that calls the function itself needs no refinement to reach it.
+                for pub_display, ref_law in bridges[target][model]:
+                    # A law that calls the function itself needs no refinement to reach it.
                     if pub_display not in direct:
-                        proved[pub_display].add(ref_claim)
+                        proved[pub_display].add(ref_law)
             elif known[target][model]:
                 tested.add(models[(target, model)])
             else:
                 unlinked.add(model)
-        reason = exceptions.get((target, claim))
+        reason = exceptions.get((target, law))
         kinds["call" if direct else "proved" if proved else "none"] += 1
         kinds["tested"] += bool(tested)
         result = link(direct, proved, tested, unlinked, reason)
         if direct or proved:
             if reason is not None:
-                errors.append(f"{target} {claim}: listed as an exception, but {result}")
+                errors.append(f"{target} {law}: listed as an exception, but {result}")
         elif reason is None:
-            errors.append(f"{target} {claim}: neither calls a public library function nor runs a model "
+            errors.append(f"{target} {law}: neither calls a public library function nor runs a model "
                           "proved to match one; frontier: "
                           + ", ".join(sorted(f[0] for f in frontier(root, reached))))
         if (args.write or args.check) and result:
-            if not update(path, claim, result, args.write):
+            if not update(path, law, result, args.write):
                 if args.check:
-                    errors.append(f"{target} {claim}: stale Link to production doc line in {path} (run cargo lawful coverage --write)")
-        rows.append((target, claim, result or "NONE"))
-        print(f"{target:<13} {claim:<42} {result or 'NONE'}")
-    for target, claim in sorted(set(exceptions) - set(claims)):
-        errors.append(f"{target} {claim}: listed as an exception, but there is no such claim")
+                    errors.append(f"{target} {law}: stale Link to production doc line in {path} (run cargo lawful coverage --write)")
+        rows.append((target, law, result or "NONE"))
+        print(f"{target:<13} {law:<42} {result or 'NONE'}")
+    for target, law in sorted(set(exceptions) - set(laws)):
+        errors.append(f"{target} {law}: listed as an exception, but there is no such law")
     if args.tsv:
         with open(args.tsv, "w") as out:
             for row in rows:
                 out.write("\t".join(row) + "\n")
-    print(f"{len(rows)} claims: {kinds['call']} call a public library function, {kinds['proved']} run "
+    print(f"{len(rows)} laws: {kinds['call']} call a public library function, {kinds['proved']} run "
           f"only models of which one is proved to match one, {kinds['none']} do neither; {kinds['tested']} run a "
           "model that is only tested")
     for error in errors:

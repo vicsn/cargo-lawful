@@ -1,6 +1,6 @@
 //! Normalizes a Rust source file to what the shipping build contains.
 //!
-//! Items that a build without the formal cfgs (`test`, `lawful` and the features that the
+//! Items that a build without the lawful cfgs (`test`, `lawful` and the features that the
 //! configuration ignores) never compiles are removed, so that a change to them cannot differ from the
 //! baseline. The rest is printed with prettyplease, which ignores formatting and comments.
 
@@ -16,9 +16,9 @@ use syn::{
 };
 
 /// The marker that replaces an attribute that must not be compared.
-const REMOVED: &str = "__formal_removed";
+const REMOVED: &str = "__lawful_removed";
 
-/// The cfg atoms that only the formal builds set.
+/// The cfg atoms that only the lawful builds set.
 const FORMAL_ATOMS: &[&str] = &["test", "lawful"];
 
 /// The features that no shipping build sets, from the command line.
@@ -37,7 +37,7 @@ enum Tri {
     Unknown,
 }
 
-/// Evaluates a cfg predicate in a build with every formal atom false and every other atom unknown.
+/// Evaluates a cfg predicate in a build with every lawful atom false and every other atom unknown.
 fn eval(meta: &Meta) -> Tri {
     match meta {
         Meta::Path(path) => {
@@ -102,7 +102,7 @@ enum Simplified {
     Pred(Meta),
 }
 
-/// Substitutes every formal atom by false and drops what that decides: in the shipping build,
+/// Substitutes every lawful atom by false and drops what that decides: in the shipping build,
 /// all(feature = "std", not(lawful)) is feature = "std", and not(lawful) alone always holds.
 fn simplify(meta: &Meta) -> Simplified {
     use Simplified::{False, Pred, True};
@@ -384,7 +384,7 @@ impl VisitMut for Normalizer {
             && let Ok(meta) = attr.parse_args::<Meta>()
         {
             match simplify(&meta) {
-                Simplified::True => *attr = parse_quote!(#[__formal_removed]),
+                Simplified::True => *attr = parse_quote!(#[__lawful_removed]),
                 Simplified::Pred(simplified) => *attr = parse_quote!(#[cfg(#simplified)]),
                 Simplified::False => {}
             }
@@ -399,8 +399,8 @@ impl VisitMut for Normalizer {
         };
         if removed {
             *attr = match attr.style {
-                syn::AttrStyle::Outer => parse_quote!(#[__formal_removed]),
-                syn::AttrStyle::Inner(_) => parse_quote!(#![__formal_removed]),
+                syn::AttrStyle::Outer => parse_quote!(#[__lawful_removed]),
+                syn::AttrStyle::Inner(_) => parse_quote!(#![__lawful_removed]),
             };
         }
         visit_mut::visit_attribute_mut(self, attr);
@@ -413,13 +413,13 @@ impl VisitMut for Normalizer {
     }
 }
 
-/// The shipping build's view of `source`: formal-only items removed, printed canonically. With
+/// The shipping build's view of `source`: lawful-only items removed, printed canonically. With
 /// `visibility`, every visibility is erased as well, to tell a visibility-only change apart.
 pub fn normalize(source: &str, visibility: bool) -> Result<String, String> {
     let mut file = syn::parse_file(source).map_err(|err| err.to_string())?;
     Normalizer { visibility }.visit_file_mut(&mut file);
     let printed = prettyplease::unparse(&file);
-    let printed = printed.replace("#[__formal_removed] ", "");
+    let printed = printed.replace("#[__lawful_removed] ", "");
     let mut out = String::new();
     for line in printed.lines() {
         if line.trim().contains(REMOVED) && line.trim().ends_with("]") {
@@ -441,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn formal_items_are_ignored() {
+    fn lawful_items_are_ignored() {
         let base = "pub struct A { x: u8 }\nimpl A { fn f(&self) {} }\n";
         let head = r##"
             pub struct A { x: u8 }
@@ -453,7 +453,7 @@ mod tests {
             #[cfg(any(test, feature = "fuzz", lawful))]
             impl Clone for A { fn clone(&self) -> Self { Self { x: self.x } } }
             #[cfg(lawful)]
-            mod formal;
+            mod lawful;
             #[cfg(test)]
             mod tests { fn t() {} }
         "##;
@@ -492,7 +492,7 @@ mod tests {
             normalize(base, true).unwrap(),
             normalize(head, true).unwrap()
         );
-        // A widened visibility on an item that is itself formal-only is not a change.
+        // A widened visibility on an item that is itself lawful-only is not a change.
         assert!(same(
             base,
             "mod proof;\nstruct S { a: u8 }\n#[cfg(lawful)]\npub(super) fn f() {}\n"
@@ -520,7 +520,7 @@ mod tests {
         ));
         assert!(same(
             base,
-            "stability_scope!(ALPHA, cfg(any(test, feature = \"fuzz\", lawful)) { mod formal; });\nstability_scope!(BETA { pub fn f() {} });\n"
+            "stability_scope!(ALPHA, cfg(any(test, feature = \"fuzz\", lawful)) { mod lawful; });\nstability_scope!(BETA { pub fn f() {} });\n"
         ));
         assert!(!same(base, "stability_scope!(ALPHA { pub fn f() {} });\n"));
         assert!(!same(

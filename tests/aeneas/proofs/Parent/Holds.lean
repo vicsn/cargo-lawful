@@ -2,11 +2,11 @@ import LawfulCheck.Auto
 import LawfulCheck.Check
 import Parent.Gen.Funs
 
-/-! The claim of `parent::formal::claims`: flipping a flag twice gives back the flag. -/
+/-! The law of `parent::lawful::laws`: flipping a flag twice gives back the flag. -/
 
-namespace parent.formal.claims
+namespace parent.lawful.laws
 
-theorem flip_twice.holds : claim% flip_twice := by
+theorem flip_twice.holds : law% flip_twice := by
   lawful_auto
 
-end parent.formal.claims
+end parent.lawful.laws

@@ -101,9 +101,9 @@ class Uncalled(unittest.TestCase):
         self.assertEqual(found, {})
 
 
-def documented(traits, claims):
+def documented(traits, laws):
     """Rustdoc JSON of a crate: traits by name, as (parents, methods), a method being whether it has
-    a body and returns bool, or None for a trait of another crate; and claims by name, as the traits
+    a body and returns bool, or None for a trait of another crate; and laws by name, as the traits
     of a parameter."""
     ids = {name: number for number, name in enumerate(traits, 100)}
 
@@ -128,12 +128,12 @@ def documented(traits, claims):
     def module(name, *items):
         index[name] = {"crate_id": 0, "name": name, "inner": {"module": {"items": list(items)}}}
 
-    for name, of in claims.items():
-        index["claim " + name] = documented_function(
+    for name, of in laws.items():
+        index["law " + name] = documented_function(
             name, {"params": [{"name": "T", "kind": {"type": {"bounds": bounds(of)}}}]})
-    module("claims", *("claim " + name for name in claims))
-    module("formal", "claims")
-    module("demo", "formal")
+    module("laws", *("law " + name for name in laws))
+    module("lawful", "laws")
+    module("demo", "lawful")
     return {"root": "demo", "index": index, "paths": paths}
 
 
@@ -145,8 +145,8 @@ class Starts(unittest.TestCase):
             path = Path(out) / "cargo/doc/demo.json"
             path.parent.mkdir(parents=True)
             path.write_text(json.dumps(doc))
-            claims = lawful.claim_modules(Path(out), {"crate": "demo"})
-        entry = dict(crate="demo", impls=[], claims=claims)
+            laws = lawful.law_modules(Path(out), {"crate": "demo"})
+        entry = dict(crate="demo", impls=[], laws=laws)
         options = lawful.charon_options(dict(charon=[], aeneas=[], features=[]),
                                         dict(name="demo", features=[]), entry, [], [])
         return [o.split("=", 1)[1] for o in options if o.startswith("--start-from=")]
@@ -154,20 +154,20 @@ class Starts(unittest.TestCase):
     def test_the_laws_of_an_assumed_trait(self):
         found = self.starts(documented({"AssumedFamily": ([], self.LAWS), "AssumedOther": ([], self.LAWS),
                                         "Plain": ([], self.LAWS)},
-                                       {"claim": ["AssumedFamily", "Plain"]}))
-        self.assertEqual(found, ["demo::formal::claims", "demo::model::AssumedFamily::holds"])
+                                       {"law": ["AssumedFamily", "Plain"]}))
+        self.assertEqual(found, ["demo::lawful::laws", "demo::model::AssumedFamily::holds"])
 
     def test_a_parent_that_is_assumed(self):
         found = self.starts(documented({"AssumedFamily": ([], self.LAWS), "Child": (["AssumedFamily"], {})},
-                                       {"claim": ["Child"]}))
-        self.assertEqual(found, ["demo::formal::claims", "demo::model::AssumedFamily::holds"])
+                                       {"law": ["Child"]}))
+        self.assertEqual(found, ["demo::lawful::laws", "demo::model::AssumedFamily::holds"])
 
     def test_a_trait_of_another_crate(self):
-        doc = documented({"AssumedFamily": None}, {"claim": ["AssumedFamily"]})
+        doc = documented({"AssumedFamily": None}, {"law": ["AssumedFamily"]})
         functions = [i for i in doc["index"].values() if "function" in i["inner"]]
         self.assertEqual(lawful.assumed_traits(doc, functions), {"other::model::AssumedFamily": None})
-        entry = dict(crate="demo", impls=[], claims=[
-            dict(module="demo::formal::claims", assumes={"other::model::AssumedFamily": ["holds"]})])
+        entry = dict(crate="demo", impls=[], laws=[
+            dict(module="demo::lawful::laws", assumes={"other::model::AssumedFamily": ["holds"]})])
         self.assertEqual(lawful.law_includes(entry), ["--include=other::model::*"])
 
 
@@ -217,7 +217,7 @@ class SilentTracing(unittest.TestCase):
     def test_only_where_it_is_set(self):
         self.assertEqual(lawful.extraction_root(Path("root"), Path("out"), dict(silence=False)), Path("root"))
         cfg = dict(charon=[], aeneas=[], features=None, package={"demo": {
-            "silence-tracing": True, "part": {"tree": dict(claims=["a"])}}, "other": {}})
+            "silence-tracing": True, "part": {"tree": dict(laws=["a"])}}, "other": {}})
         self.assertEqual([lawful.package_cfg(cfg, n)["silence"] for n in ("demo", "demo.tree", "other", "none")],
                          [True, True, False, False])
 
@@ -233,7 +233,7 @@ class SilentTracing(unittest.TestCase):
 class Config(unittest.TestCase):
     def test_assumptions_about_drops_are_not_accepted(self):
         for option in '"-assume-pure-drop", "demo::T"', '"--assume-pure-drop", "demo::T"', '"-ignore-drop-code"':
-            for table in ["", "[package.demo]\n", '[package.demo.part.tree]\nclaims = ["a"]\n']:
+            for table in ["", "[package.demo]\n", '[package.demo.part.tree]\nlaws = ["a"]\n']:
                 with self.subTest(option + table), tempfile.TemporaryDirectory() as root:
                     (Path(root) / "lawful.toml").write_text(
                         f'version = "{lawful.VERSION}"\n{table}aeneas = [{option}]\n')
@@ -254,7 +254,7 @@ class Config(unittest.TestCase):
 
     def test_derived_options_are_not_accepted(self):
         for option in ("--exclude=demo::T::a", "--start-from=demo::f", "--start-from-pub"):
-            for table in ["", "[package.demo]\n", '[package.demo.part.tree]\nclaims = ["a"]\n']:
+            for table in ["", "[package.demo]\n", '[package.demo.part.tree]\nlaws = ["a"]\n']:
                 with self.subTest(option + table), tempfile.TemporaryDirectory() as root:
                     (Path(root) / "lawful.toml").write_text(
                         f'version = "{lawful.VERSION}"\n{table}charon = ["{option}"]\n')
