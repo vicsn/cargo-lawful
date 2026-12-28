@@ -112,6 +112,11 @@ fails the command. `Check.lean` states all this precisely.
   or whose proofs do not build, leaves the verdicts of the others: the command reports them all, then
   fails.
 
+Without `-p`, the commands take the whole workspace. A workspace need not keep every crate compiling
+with `cfg(lawful)`: a package that does not, and whose sources name no `Lawful*` trait, no contract
+and no module of claims, is reported as `Skipped` and left out. A package that names one, or that
+`-p` selects, must compile.
+
 `-p PACKAGE` selects packages. `--part NAME` selects a [part](#configuration) of them, and `--claim NAME`
 the package or part that holds one claim, whose verdict alone is printed. `prove --module NAME` builds
 only the module `<Lib>.NAME` of the proofs and what it imports: it is the quick way to iterate on one
@@ -175,6 +180,14 @@ a known one. It takes seconds to minutes, writes beside the package's extraction
 `<output>/gen/<package>@probe`), and changes neither the workspace nor `lawful.toml`. An `async`
 function is tried like any other, with a note.
 
+For `<file>:<line>` of a method, `probe` asks the compiler where Charon must start, as the file does
+not tell: Charon names a method through its type, wherever the `impl` block is, and starts from a
+method of a trait implementation through the implementation, `{impl <trait> for <type>}`, which
+holds its other methods too. The verdict is that of the function at the line. Each probe derives
+its options afresh. For a package without a table `[package.<name>]`, a failure lists the options
+that the other packages of `lawful.toml` share, such as the `--opaque` of a type that every
+package leaves opaque.
+
 So the loop for a change is:
 
 1. `impact`: list what changed. For each function, write down what could go wrong if it were wrong.
@@ -197,7 +210,9 @@ The report separates the statement, model and harness under `formal/` from produ
 It measures which functions a claim reaches. It does not establish that the claim was proved.
 Use `-p PACKAGE` to select a package. Reports and traces live under `target/lawful/coverage`.
 
-* `--write` updates generated Rust doc comments. Refresh the extraction after source changes.
+* `--write` updates generated Rust doc comments. The two lines that it generates are no input of
+  the extraction: after it, `status` and `coverage --check` still find the extraction and the proofs
+  current. Any other change of the source asks for a new extraction.
 * `--check` rejects stale comments.
 * `--public` requires each claim to reach a public API through its statement or harness.
   A `[coverage]` table enables this by default. Rustdoc supplies the public API.
@@ -288,7 +303,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.31.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.32.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",
@@ -478,7 +493,12 @@ goal about the extraction without help:
    apart a pair, prove a loop by induction (see [Loops](#loops)), or unfold an extracted function,
    a trait implementation or a model of a Rust function, on demand.
 3. It closes each goal left with `scalar_tac` (after evaluating constants), `simp_all`,
-   `agrind`, `grind`, `aesop` or a case split on the Boolean atoms, or fails.
+   `agrind`, `grind`, `aesop` or a case split on the Boolean atoms, or fails with the goal where
+   it stopped: start the proof by hand from there.
+
+The check accepts Lean's three standard axioms only. `native_decide` and `bv_decide` add one of
+their own: a module that uses them builds, and the check of a law or a claim whose proof depends on
+it fails at the end. `prove` warns of each use before it builds.
 
 `extract` tries it on every law and contract of a package without proofs, and keeps what it
 closes. On the block encoding of Tempo, without hints, it closed 22 of the 75 lemmas of a
@@ -599,13 +619,27 @@ again.
 ## Requirements
 
 Python 3.11+ on Unix, Git, the workspace's Rust toolchain, and elan with the Lean version in
-`lean/lean-toolchain`. Discovery uses private rustdoc JSON with `RUSTC_BOOTSTRAP` scoped to the
-documented crate. Lake fetches the pinned Aeneas library and Mathlib once into
-`~/.cache/cargo-lawful/lake/`, shared by every workspace. Charon and Aeneas come from
-`~/.cache/hax/tools/aeneas/<release>/`, or set `CHARON` and `AENEAS` to their paths. The toolchain that
-`<release>/rust-toolchain` names needs its components, `miri` among them: Charon reads the standard
+`lean/lean-toolchain`. The rest is installed by
+
+```sh
+sh install.sh <release>      # the release that lawful.toml names, such as build-adc5eea
+```
+
+which fetches Charon and Aeneas of that release of [vicsn/aeneas](https://github.com/vicsn/aeneas)
+into `~/.cache/hax/tools/aeneas/<release>/`, the Rust toolchain that `<release>/rust-toolchain` names
+with its components, and elan when it is missing. Releases hold builds for Linux: elsewhere build
+both from the fork and set `CHARON` and `AENEAS` to their paths. cargo lawful names this command
+when a tool is missing.
+
+Discovery uses private rustdoc JSON with `RUSTC_BOOTSTRAP` scoped to the documented crate. The
+toolchain of the release needs its components, `miri` among them: Charon reads the standard
 library that Miri builds, whose MIR is not optimized. Without it Charon would read rustc's, in which
 calls such as `Ordering::is_lt` are inlined, so cargo lawful stops and names the command to run.
+
+Lake fetches the pinned Aeneas library and Mathlib once into `~/.cache/cargo-lawful/lake/`, shared
+by every workspace. Only the resolution of the dependencies and their first build write there, one
+process at a time under a lock; after that, each output directory keeps its manifest, so builds of
+several workspaces at once only read the shared packages. `XDG_CACHE_HOME` moves both caches.
 
 ## Tests
 

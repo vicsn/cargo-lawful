@@ -13,18 +13,7 @@ case "${1:?usage: ci.sh aeneas}" in
 aeneas)
   # Mathlib and the Lean build need more disk than the runner leaves free.
   sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-  release=$(release aeneas)
-  dir="$HOME/.cache/hax/tools/aeneas/$release"
-  if [ ! -x "$dir/aeneas" ]; then
-    mkdir -p "$dir"
-    gh release download "$release" -R vicsn/aeneas -p aeneas-linux-x86_64.tar.gz -O - | tar xz -C "$dir"
-  fi
-  toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' "$dir/rust-toolchain")
-  rustup toolchain install "$toolchain" --profile minimal -c rustc-dev,llvm-tools,rust-src,miri
-  if ! command -v elan >/dev/null; then
-    curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh |
-      sh -s -- -y --default-toolchain none
-  fi
+  sh install.sh "$(release aeneas)"
   python3 -m unittest discover -s tests -p "test_[cdilm]*.py" -v
   python3 -m unittest discover -s tests -p test_aeneas.py -v
   ;;

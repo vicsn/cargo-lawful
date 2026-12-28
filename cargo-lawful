@@ -27,7 +27,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.31.0"
+VERSION = "0.32.0"
 KEYS = {"version", "release", "charon", "aeneas", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -80,6 +80,9 @@ TTY = sys.stderr.isatty()
 # Counts of done/total that Cargo ("Building [==>  ] 12/345"), Aeneas ("[###--] 43/55") and Lake
 # ("[3619/3624]") print as they progress.
 COUNT = re.compile(r"\]\s*(\d+)/(\d+)|\[(\d+)/(\d+)\]")
+# A line that is only a progress bar of Cargo.
+BAR = re.compile(r"^\s*\w[\w -]*:? +\[[=> #-]*\]\s*\d+/\d+")
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 def paint(text, color):
@@ -128,16 +131,30 @@ def record(args, output):
 
 def show_failure(output):
     # A compiler command line can run to tens of kilobytes: cut each line.
-    lines = [line if len(line) <= 400 else line[:400] + " ..."
-             for line in output.rstrip().splitlines()[-TAIL:]]
+    # Cargo redraws its progress bar in place: keep what each line ends with, and no bar.
+    lines = [piece for line in ANSI.sub("", output).rstrip().splitlines()
+             if (piece := line.rsplit("\r", 1)[-1].rstrip()) and not BAR.search(piece)]
+    lines = [line if len(line) <= 400 else line[:400] + " ..." for line in lines[-TAIL:]]
     sys.stderr.write("\n".join(lines) + "\n")
     if LOG is not None:
         sys.stderr.write(f"(full output in {LOG})\n")
 
 
+def quiet_git(args, env):
+    """The environment of a tool. Lake compares the remote of each package with its manifest on
+    every load, and rewrites the remote when Git's configuration maps the URL to another one
+    (url.<base>.insteadOf): each build would then write the packages that every workspace shares.
+    Only lake update fetches, under a lock (resolve_dependencies), so the other commands of Lake
+    run Git without the user's and the system's configuration."""
+    if Path(args[0]).name == "lake" and args[1:2] != ["update"]:
+        return {**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+    return env
+
+
 def stream(directory, args, env, progress=None, span=(0.0, 1.0)):
     """Run a tool, moving progress through span as it reports counts. Returns its exit status
     and its stdout and stderr together."""
+    env = quiet_git(args, env)
     process = subprocess.Popen(args, cwd=directory, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT)
     chunks, pending = [], ""
@@ -172,7 +189,7 @@ def run(directory, *args, capture=False, check=True, progress=None, span=(0.0, 1
     env = {**os.environ, "CARGO_TERM_PROGRESS_WHEN": "always",
            "CARGO_TERM_PROGRESS_WIDTH": "100", **env}
     if capture:
-        result = subprocess.run(args, cwd=directory, text=True, env=env,
+        result = subprocess.run(args, cwd=directory, text=True, env=quiet_git(args, env),
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         code, logged = result.returncode, result.stderr + (result.stdout if result.returncode else "")
         record(args, logged)
@@ -200,6 +217,38 @@ def fingerprint(root, paths, contents=None):
         digest.update(os.fsencode(path.relative_to(root)) + b"\0")
         digest.update(hashlib.sha256(path.read_bytes() if data is None else data).digest())
     return digest.hexdigest()
+
+
+# The two lines that cargo lawful coverage --write keeps at the end of a claim's doc comment.
+GENERATED_DOC = re.compile(rb"^[ \t]*/// (?:(?:Link to production|Public entrypoint):"
+                           rb"|Depends \d+% on (?:trusted|formal) code).*\n?", re.M)
+
+
+def source_inputs(root, out, artifacts, generated=True):
+    """The digest of the sources that an extraction depends on. Without generated, the digest
+    leaves out the lines that coverage --write generates in the doc comments of claims."""
+    contents = {root / CONFIG: extraction_config(root)}
+    paths = sources(root, out, artifacts)
+    if not generated:
+        for path in paths:
+            if path.suffix == ".rs" and b"/// " in (data := path.read_bytes()):
+                contents[path] = GENERATED_DOC.sub(b"", data)
+    return fingerprint(root, paths, contents)
+
+
+def restamp(root, out, artifacts, before, apart):
+    """After coverage --write: the extraction and the proofs are still those of the source if
+    nothing changed but the lines that it generates (apart is the digest without them, taken
+    before). Then name the new source in what the output directory records, so that the doc
+    comments alone do not ask for a new extraction."""
+    after = source_inputs(root, out, artifacts)
+    if after == before or source_inputs(root, out, artifacts, generated=False) != apart:
+        return
+    for name in ("manifest.json", "extraction.json", "report.json"):
+        data = load(out / name)
+        if data and data.get("inputs", {}).get("source") == before:
+            data["inputs"]["source"] = after
+            save(out / name, data)
 
 
 def extraction_config(root):
@@ -495,7 +544,8 @@ def packages(root, metadata, selected):
         lib = next((t for t in package["targets"]
                     if {"lib", "rlib", "proc-macro"} & set(t["kind"])), None)
         if lib and "proc-macro" not in lib["kind"]:
-            found[package["name"]] = dict(package, crate=lib["name"].replace("-", "_"))
+            found[package["name"]] = dict(package, crate=lib["name"].replace("-", "_"),
+                                          src=lib["src_path"])
     for name in selected or []:
         if name not in found:
             raise ValueError(f"{name} is not a library package of the workspace")
@@ -579,10 +629,32 @@ def render(ty, paths):
     return "_"
 
 
-def document(root, out, cfg, chosen):
+def names_formal_code(package, claims_module):
+    """Whether the sources of a package name a Lawful* trait, a contract (a function contract_*
+    returning bool) or every module on the path of the modules of claims: one that names none
+    holds no implementation, no contract and no claim that it wrote itself."""
+    wanted = [re.compile(rb"\bLawful\w"), re.compile(rb"\bfn\s+contract_\w+[^{;]*->\s*bool\b")]
+    modules = [re.compile(rb"\bmod\s+" + re.escape(name.encode()) + rb"\b")
+               for name in claims_module.split("::")]
+    declared = set()
+    for path in Path(package["src"]).parent.rglob("*.rs"):
+        data = path.read_bytes()
+        if any(pattern.search(data) for pattern in wanted):
+            return True
+        declared |= {i for i, pattern in enumerate(modules) if pattern.search(data)}
+    return len(declared) == len(modules)
+
+
+def document(root, out, cfg, chosen, verb="Claims tracked", claims_module=None):
     """Private rustdoc JSON of every chosen package, with cfg(lawful), in one Cargo invocation per
-    set of features."""
+    set of features. Returns the packages that are documented: all of them, or with claims_module
+    (the whole workspace, when no package is selected) all but those that do not compile with
+    cfg(lawful) and name no formal code, each of which it reports. A workspace need not keep the
+    crates that it proves nothing of compiling with that cfg."""
     progress = Progress("Documenting")
+    written = {p["name"]: out / "cargo/doc" / f"{p['crate']}.json" for p in chosen}
+    for path in written.values():
+        path.unlink(missing_ok=True)
     # One run per set of features: Cargo ignores <package>/<feature> for a selected member of a
     # virtual workspace, so each run selects the packages that enable exactly the same features.
     # The lints of the documentation, which a workspace may deny, do not stop the discovery.
@@ -590,17 +662,35 @@ def document(root, out, cfg, chosen):
     for p in chosen:
         enabled = tuple(f for f in package_cfg(cfg, p["name"])["features"] if f in p["features"])
         groups.setdefault(enabled, []).append(p)
+    global QUIET_FAILURES
+    failed, QUIET_FAILURES = None, bool(claims_module)
     for done, (enabled, group) in enumerate(groups.items()):
-        run(root, "cargo", "doc", "--locked", "--lib", "--no-deps",
-            *[a for p in group for a in ("-p", p["name"])],
-            *(["--features", ",".join(enabled)] if enabled else []), "--target-dir", out / "cargo",
-            RUSTDOCFLAGS=rustflags("RUSTDOCFLAGS") + " -Z unstable-options --output-format json "
-            "--document-private-items --cap-lints warn", RUSTFLAGS=capped_rustflags(),
-            RUSTC_BOOTSTRAP=",".join(p["crate"] for p in group), progress=progress,
-            span=(done / len(groups), (done + 1) / len(groups)))
+        code = run(root, "cargo", "doc", "--locked", "--lib", "--no-deps",
+                   *(["--keep-going"] if claims_module else []),
+                   *[a for p in group for a in ("-p", p["name"])],
+                   *(["--features", ",".join(enabled)] if enabled else []), "--target-dir", out / "cargo",
+                   RUSTDOCFLAGS=rustflags("RUSTDOCFLAGS") + " -Z unstable-options --output-format json "
+                   "--document-private-items --cap-lints warn", RUSTFLAGS=capped_rustflags(),
+                   RUSTC_BOOTSTRAP=",".join(p["crate"] for p in group), progress=progress,
+                   span=(done / len(groups), (done + 1) / len(groups)), check=not claims_module)
+        failed = failed or (code and LAST_OUTPUT)
+    QUIET_FAILURES = False
     progress.clear()
+    missing = [p for p in chosen if not written[p["name"]].exists()]
+    if missing:
+        formal = [p["name"] for p in missing if names_formal_code(p, claims_module)]
+        if formal or len(missing) == len(chosen):
+            show_failure(failed or "")
+            raise ValueError("cargo doc failed with cfg(lawful) on " + ", ".join(
+                formal or [p["name"] for p in missing]))
+        status("Skipped", f"{', '.join(p['name'] for p in missing)}: without a Lawful trait, a contract "
+               "or a module of claims in the sources, and not compiling with cfg(lawful): the log says "
+               "why. Select one with -p to require it", "1;33")
+        chosen = [p for p in chosen if p not in missing]
     names = [p["name"] for p in chosen]
-    status("Claims tracked", ", ".join(names) if len(names) <= 3 else f"{len(names)} packages")
+    if verb:
+        status(verb, ", ".join(names) if len(names) <= 3 else f"{len(names)} packages")
+    return chosen
 
 
 def laws(doc, trait_id):
@@ -922,7 +1012,10 @@ def tools_paths(cfg):
     aeneas = os.environ.get("AENEAS", release / "aeneas")
     for tool in (charon, aeneas):
         if not Path(tool).is_file():
-            raise ValueError(f"missing {tool}: install release {cfg['release']} or set CHARON and AENEAS")
+            raise ValueError(
+                f"missing {tool}: install the release {cfg['release']} of Charon and Aeneas with\n"
+                f"  sh {BUNDLE / 'install.sh'} {cfg['release']}\n"
+                "or set CHARON and AENEAS to the paths of your own builds")
     check_sysroot(charon)
     return charon, aeneas
 
@@ -1110,9 +1203,35 @@ def project(root, out, cfg, entries):
     for lib in libs:
         lakefile += ["[[lean_lib]]", f'name = "{lib}"', ""]
     (lean / "lakefile.toml").write_text("\n".join(lakefile))
-    # Lake resolves the pinned dependencies again from the checker's manifest.
-    (lean / "lake-manifest.json").unlink(missing_ok=True)
+    resolve_dependencies(lean, "\n".join(lakefile[2:3] + [f"{n}={p}" for n, p in requires]))
     return lean
+
+
+def resolve_dependencies(lean, requires):
+    """Have Lake resolve the pinned dependencies from the checker's manifest, when the project has
+    no manifest of them or the pins or the requirements changed since. Lake then writes the
+    packages that every workspace shares, their Git configuration and the first build of the
+    library of Aeneas: one process at a time does so, under a lock. A project whose manifest is
+    current only reads them, and builds beside the others."""
+    manifest, stamp = lean / "lake-manifest.json", lean / ".resolved"
+    shared = packages_dir().parent
+    key = hashlib.sha256((CHECKER / "lake-manifest.json").read_bytes() + requires.encode()).hexdigest()
+    if manifest.exists() and stamp.exists() and stamp.read_text() == key and (shared / "built").exists():
+        return
+    stamp.unlink(missing_ok=True)
+    manifest.unlink(missing_ok=True)
+    shared.mkdir(parents=True, exist_ok=True)
+    progress = Progress("Resolving")
+    try:
+        with (shared / "lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            run(lean, "lake", "update", progress=progress, span=(0.0, 0.2))
+            if not (shared / "built").exists():
+                run(lean, "lake", "build", "LawfulCheck", progress=progress, span=(0.2, 1.0))
+                (shared / "built").touch()
+    finally:
+        progress.clear()
+    stamp.write_text(key)
 
 
 def lean_name(path):
@@ -1303,10 +1422,28 @@ def prove(root, out, cfg, entries, claim=None, module=None):
     The entries are built one by one, so that the proofs of one that fail leave the verdicts of
     the others. With module, build only that module of the proofs, which checks no claim."""
     lean = project(root, out, cfg, entries)
+    for entry in entries:
+        native_axioms(Path(entry["proofs"]))
     failures = [e["package"] for e in entries if not prove_entry(lean, e, claim, module)]
     if failures:
         raise ValueError("the Lean build failed or a proof uses sorry"
                          + (f": {', '.join(failures)}" if len(entries) > 1 else ""))
+
+
+NATIVE = re.compile(r"\b(bv_decide|native_decide)\b")
+
+
+def native_axioms(proofs):
+    """Warn of the tactics whose proofs rest on an axiom of their own: each module builds with
+    them, and the check of a law or a claim that uses the theorem rejects it only at the end."""
+    for path in sorted(proofs.rglob("*.lean")) if proofs.is_dir() else []:
+        if "Gen" in path.relative_to(proofs).parts:
+            continue
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            if found := NATIVE.search(line.split("--", 1)[0]):
+                status("Warning", f"{path}:{number} uses {found[1]}, which adds an axiom: the check "
+                       "rejects a law or a claim whose proof depends on it. Use decide, or prove the "
+                       "fact by its bits", "1;33")
 
 
 def prove_entry(lean, entry, claim, module):
@@ -2409,8 +2546,7 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
              parts=None, claim=None, module=None):
     """Run action on the selected packages. The proofs of a package are the Lean library
     <artifacts>/<Lib>, which is not an input of the extraction."""
-    inputs = dict(source=fingerprint(root, sources(root, out, artifacts),
-                                     {root / CONFIG: extraction_config(root)}),
+    inputs = dict(source=source_inputs(root, out, artifacts),
                   bundle=fingerprint(BUNDLE, files(BUNDLE)), models=model_inputs(root, cfg))
     chosen = packages(root, metadata, selected)
     manifest_path = out / "manifest.json"
@@ -2420,8 +2556,9 @@ def pipeline(action, root, out, cfg, selected, metadata, artifacts, claims_modul
             action == "extract" and (not tracked or tracked["inputs"] != inputs)):
         manifest_path.unlink(missing_ok=True)
         entries = {}
-        document(root, out, cfg, chosen)
-        for package in chosen:
+        documented = document(root, out, cfg, chosen,
+                              claims_module=None if selected else claims_module)
+        for package in documented:
             impls = discover(out, package)
             claims = claim_modules(out, package, claims_module)
             if not impls and not claims:
@@ -2653,6 +2790,20 @@ HINTS = [
      "(any, all, find): remove its --inline, and state the claim on the path before the call"),
     (r"can't find crate for",
      "the cache of Charon is stale: delete <output>/cache/charon and extract again"),
+    (r"Can not instantiate a type parameter with `([\w:]+)[^`]*`: the trait object type",
+     "lawful.toml accepts no -ignore-drop-code. {0} holds a trait object, whose drop Aeneas can not "
+     "see: if no proof reads a value of the type, leave it opaque with --opaque={0} in charon of the "
+     "package's table, and write beside it what that assumes (dropping it returns and has no effect)"),
+    (r"Can not instantiate a type parameter with `([\w:]+)[^`]*`: the type `[^`]*` is opaque and "
+     r"its drop code is unknown",
+     "lawful.toml accepts no -ignore-drop-code. Extract {0} with --include={0} in charon of the "
+     "package's table, so that cargo lawful can verify that its drop has no effect, or state the "
+     "claim on the path before a value of that type is passed to generic code"),
+    (r"failed to synthesize\s+Decidable \w+",
+     "Aeneas wrote a comparison as a proposition where the code binds a bool: the value of an if or "
+     "a match with a branch that ends in a comparison (let b = if c { true } else { x <= y }). In "
+     "formal code write that branch as if x <= y { true } else { false }; a production function "
+     "that does it stays out of reach until Aeneas is fixed: state the claim on what it calls"),
     (r"(?i)\bcoroutine\b|async (?:fn|block|closure)s? (?:is|are) not supported",
      "Charon and Aeneas translate no async code: state the claim on a synchronous function that it "
      "calls, or on a model that another claim or a test links to production"),
@@ -2664,10 +2815,26 @@ HINTED = set()
 
 def hints(output):
     """What to try on a failure, when its output is one we know."""
+    output = ANSI.sub("", output)
     for pattern, advice in HINTS:
-        if advice not in HINTED and re.search(pattern, output):
-            HINTED.add(advice)
-            status("Hint", advice, "1;36")
+        for match in re.finditer(pattern, output):
+            # An advice with {0} is about what the message names.
+            said = advice.format(*match.groups()) if match.groups() else advice
+            if said not in HINTED:
+                HINTED.add(said)
+                status("Hint", said, "1;36")
+
+
+def shared_options(cfg, name):
+    """The options of Charon that two or more tables [package.<other>] of lawful.toml give, for a
+    package without a table: what the workspace needs is likely needed here too."""
+    if name in cfg["package"]:
+        return []
+    counts = {}
+    for other, table in cfg["package"].items():
+        for option in dict.fromkeys(table.get("charon", [])):
+            counts[option] = counts.get(option, 0) + 1
+    return [option for option, count in counts.items() if count > 1]
 
 
 # The option of Charon whose pattern must name an item of the translation to do anything. An
@@ -2971,10 +3138,53 @@ def probe_pattern(root, out, cfg, metadata, target, selected):
         parts.pop()
     name = function["name"]
     last = name.rsplit("::", 1)[-1]
-    item = (["_", last] if function["kind"] == "method"
-            else [name.split("::")[0], last] if function["kind"] == "trait" else [last])
+    function = dict(function, file=relative, last=last)
+    if function["kind"] == "method":
+        return package, method_start(root, out, cfg, package, function), function
+    item = [name.split("::")[0], last] if function["kind"] == "trait" else [last]
     pattern = "::".join([package["crate"], *parts, *function["modules"], *item])
     return package, pattern, function
+
+
+def method_start(root, out, cfg, package, function):
+    """Where Charon starts for a method of an implementation, which the file does not tell: Charon
+    resolves a method through its type, wherever the implementation is, and a method of a trait
+    implementation through the implementation alone. The compiler names both, in the private
+    rustdoc JSON of the package. Returns <path of the type>::<method>, or {impl <trait> for
+    <type>}, which is every implementation of the trait for the type."""
+    document(root, out, cfg, [package], verb=None)
+    doc = json.loads((out / "cargo/doc" / f"{package['crate']}.json").read_bytes())
+
+    def at(item):
+        span = item.get("span") or {}
+        return (not item["crate_id"] and item.get("name") == function["last"]
+                and "function" in (item.get("inner") or {}) and span.get("filename")
+                and (root / span["filename"]).resolve() == (root / function["file"]).resolve()
+                and function["start"] <= span["begin"][0] <= function["end"])
+
+    found = [item for item in doc["index"].values() if at(item)]
+    impls = [item["inner"]["impl"] for item in doc["index"].values()
+             if "impl" in (item.get("inner") or {})
+             and any(f["id"] in item["inner"]["impl"]["items"] for f in found)]
+    where = f"{function['file']}:{function['start']}"
+    if len(impls) != 1:
+        raise ValueError(f"the documentation of {package['name']} has {len(impls)} implementations "
+                         f"with a method {function['last']} at {where}: is it compiled with cfg(lawful) "
+                         "and without features?")
+    [impl] = impls
+
+    def path_of(ty):
+        known = doc["paths"].get(str((ty or {}).get("id")))
+        return "::".join(known["path"]) if known else None
+
+    owner = path_of(impl["for"].get("resolved_path"))
+    if not impl.get("trait"):
+        if not owner:
+            raise ValueError(f"{where}: the implementation is of no named type; name the method by "
+                             "a pattern with -p")
+        return f"{owner}::{function['last']}"
+    trait = path_of(impl["trait"]) or impl["trait"]["path"]
+    return f"{{impl {trait} for {owner or '_'}}}"
 
 
 def probe(root, out, cfg, metadata, target, selected, part):
@@ -2992,10 +3202,18 @@ def probe(root, out, cfg, metadata, target, selected, part):
     entry = dict(package=name + PROBE, cargo=package["name"], crate=package["crate"],
                  manifest=package["manifest_path"], lib=camel(package["crate"]) + "Probe",
                  impls=[], contracts=[], claims=[dict(module=pattern, claims=[], assumes={})])
+    # Each probe derives its options afresh: those that another function needed are not its own.
+    saved = load(out / "derived.json")
+    if saved and saved.get("charon", {}).pop(entry["package"], None) is not None:
+        save(out / "derived.json", saved)
     try:
         derive_and_extract(root, out, dict(cfg, probe=True), package, entry)
     except (ValueError, subprocess.CalledProcessError) as error:
         hints(LAST_OUTPUT)
+        if shared := shared_options(cfg, package["name"]):
+            status("Hint", f"{CONFIG} has no [package.{package['name']}], and the probe ran without "
+                   f"options. Other packages give Charon: {', '.join(shared[:8])}. Add the table with "
+                   "those that name what this function reaches, and probe again", "1;36")
         if "no derived option repairs it" not in str(error):
             status("Failed", str(error), "1;31")
         raise ValueError(f"{pattern} does not extract") from None
@@ -3005,7 +3223,23 @@ def probe(root, out, cfg, metadata, target, selected, part):
         return decl["body"] == "Opaque" or (isinstance(decl["body"], dict) and "Opaque" in decl["body"])
 
     decls = [d for d in crate["fun_decls"] if d]
-    targets = [d for d in decls if pattern_matches(pattern, d["item_meta"]["name"])]
+    if function:
+        # The function of the file, by where the translation says it is: the pattern of an
+        # implementation names the other methods too.
+        files = {f["id"]: f["name"]["Local"] for f in crate["files"]
+                 if isinstance(f.get("name"), dict) and "Local" in f["name"]}
+        here = (root / function["file"]).resolve()
+
+        def at(decl):
+            name, where = decl["item_meta"]["name"], span_of(decl["item_meta"])
+            return (where and where[0] in files and (root / files[where[0]]).resolve() == here
+                    and function["start"] <= where[1][0] <= function["end"]
+                    and name[-1].get("Ident", [None])[0] == function["last"])
+
+        targets = [d for d in decls if at(d)]
+        pattern = name_pattern(targets[0]["item_meta"]["name"]) if targets else pattern
+    else:
+        targets = [d for d in decls if pattern_matches(pattern, d["item_meta"]["name"])]
     if not targets:
         last = pattern_elements(pattern)[-1]
         near = sorted({name_pattern(d["item_meta"]["name"]) for d in decls
@@ -3254,7 +3488,13 @@ def main():
                               args.claims_module, args.part, args.claim)
             if not result["extracted"]:
                 raise ValueError("missing or stale extraction: rerun extract")
-            coverage(root, out, cfg, metadata, result["packages"], args)
+            before = source_inputs(root, out, artifacts)
+            apart = source_inputs(root, out, artifacts, generated=False)
+            try:
+                coverage(root, out, cfg, metadata, result["packages"], args)
+            finally:
+                if args.write:
+                    restamp(root, out, artifacts, before, apart)
             return
         result = pipeline(args.action, root, out, cfg, args.package, metadata, artifacts,
                           args.claims_module, args.part, args.claim, args.module)

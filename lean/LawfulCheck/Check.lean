@@ -179,7 +179,12 @@ def checkHolds (holds : Name) (params : List Name) (expected : Expr) (stated : M
     throwError "{holds} does not state `{stated}`"
   for ax in ← collectAxioms holds do
     unless [``propext, ``Classical.choice, ``Quot.sound].contains ax do
-      throwError "{holds} depends on the axiom {ax}"
+      -- `native_decide` and `bv_decide` trust the compiler: the axiom is theirs.
+      let native := [`Lean.ofReduceBool, `Lean.trustCompiler].contains ax ||
+        ax.components.any (· == `_native)
+      let advice := if native then
+        " (native_decide and bv_decide add it: use decide, or prove the fact by its bits)" else ""
+      throwError "{holds} depends on the axiom {ax}{advice}"
 
 /-- `#check_claims ns`: checks every claim of the namespace `ns`, as described above, and lists
 them. -/

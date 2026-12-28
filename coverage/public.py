@@ -307,7 +307,7 @@ def update(path, claim, text_of_link, write):
     """Set the claim's `/// Link to production:` doc line; returns whether it already matched."""
     full = os.path.join(ROOT, path)
     text = open(full).readlines()
-    sig = re.compile(rf"^\s*(pub(\([^)]*\))?\s+)?fn {re.escape(claim)}\b")
+    sig = re.compile(rf"^\s*(pub(\([^)]*\))?\s+)?(const\s+)?fn {re.escape(claim)}\b")
     starts = [i for i, line in enumerate(text) if sig.match(line)]
     if len(starts) != 1:
         sys.exit(f"{path}: expected one definition of {claim}, found {len(starts)}")

@@ -68,6 +68,12 @@ class AeneasBackend(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("/// Depends ", (root / "parent/src/formal/claims.rs").read_text())
             self.assertNotIn("/// Depends ", (root / "child/src/formal/claims.rs").read_text())
+            # The lines that --write generates are no input of the extraction, which is still
+            # current. Any other change of the source asks for a new one.
+            result = lawful(root, "coverage")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with (root / "parent/src/lib.rs").open("a") as source:
+                source.write("// changed\n")
             result = lawful(root, "coverage")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("rerun track-claims", result.stderr)
@@ -208,6 +214,11 @@ class AeneasBackend(unittest.TestCase):
             result = lawful(root, "probe", "child/src/lib.rs:32", artifacts=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("Extracts child::count_on", result.stderr)
+            # A method of a trait implementation, which Charon starts from by the implementation.
+            result = lawful(root, "probe", "child/src/lib.rs:17", artifacts=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("Probing {impl parent::LawfulToggle for child::Switch}", result.stderr)
+            self.assertIn("Extracts child::_::toggle", result.stderr)
             for action in ("check", "coverage"):
                 result = lawful(root, action)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -217,6 +228,19 @@ class AeneasBackend(unittest.TestCase):
             reached = result.stdout.split("Reached by no claim")[0]
             self.assertIn("<Switch as LawfulToggle>::toggle  child/src/lib.rs:17-19", reached)
             self.assertIn("1 claim of child::formal::claims runs it: toggle_flips", reached)
+            # The lines that coverage --write generates in the doc comments ask for no new
+            # extraction, and a later build resolves no dependency again.
+            claims = root / "child/src/formal/claims.rs"
+            before = claims.read_text()
+            result = lawful(root, "coverage", "--write")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotEqual(claims.read_text(), before)
+            result = lawful(root, "status")
+            self.assertIn("Extracted yes", result.stderr)
+            self.assertIn("Proved yes", result.stderr)
+            result = lawful(root, "prove")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("lake update", (root / "target/lawful/lawful.log").read_text())
 
 
 if __name__ == "__main__":

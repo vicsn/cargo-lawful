@@ -285,6 +285,10 @@ elab "lawful_bool_cases" : tactic => withMainContext do
   evalTactic (← `(tactic| all_goals simp_all))
   unless (← getGoals).isEmpty do throwError "lawful_bool_cases: goals left"
 
+/-- Fails with the goal that `lawful_auto` could not close, where its steps stopped. -/
+elab "lawful_stuck" : tactic => withMainContext do
+  throwError "lawful_auto steps through the program and stops at this goal, which none of scalar_tac, simp_all, agrind, grind, aesop and a split on its Booleans closes. Prove it by hand from here: unfold the functions that the claim calls, cases on its input, step*, then the facts that the goal lacks.\n{← getMainGoal}"
+
 /-- Closes a goal with one of `scalar_tac, `simp_all`, `agrind`, `grind` and `aesop`, which may
 call `scalar_tac` on the goals it splits into. -/
 macro "lawful_finish" : tactic => `(tactic| first
@@ -295,7 +299,8 @@ macro "lawful_finish" : tactic => `(tactic| first
   | agrind
   | grind
   | (aesop (add unsafe 80% (by scalar_tac)) (config := { terminal := true }))
-  | lawful_bool_cases)
+  | lawful_bool_cases
+  | lawful_stuck)
 
 /-- The first call of a program: the program, or the first call of the first part of a `bind`. -/
 meta partial def firstCall (e : Expr) : Expr :=

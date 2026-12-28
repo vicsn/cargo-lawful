@@ -48,6 +48,40 @@ impl Store {
     pub async fn put(&self) {}
 }
 """
+OPS = """\
+use crate::Store;
+
+impl Store {
+    pub fn far(&self) -> u8 {
+        2
+    }
+}
+
+impl From<u8> for Store {
+    fn from(_: u8) -> Self {
+        Store
+    }
+}
+
+impl From<&Store> for u8 {
+    fn from(_: &Store) -> Self {
+        3
+    }
+}
+"""
+BROKEN = {
+    "Cargo.toml": '[workspace]\nmembers = ["demo", "broken"]\nresolver = "2"\n',
+    "Cargo.lock": 'version = 4\n\n[[package]]\nname = "broken"\nversion = "0.1.0"\n\n'
+                  '[[package]]\nname = "demo"\nversion = "0.1.0"\n',
+    "demo/Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
+    "demo/src/lib.rs": "pub mod formal;\n",
+    "demo/src/formal.rs": "pub mod claims;\n",
+    "demo/src/formal/claims.rs": "pub fn holds() -> bool {\n    true\n}\n",
+    "broken/Cargo.toml": '[package]\nname = "broken"\nversion = "0.1.0"\nedition = "2021"\n',
+    "broken/src/lib.rs": '#[cfg(lawful)]\ncompile_error!("not with cfg(lawful)");\n',
+    "lawful.toml": 'version = "{version}"\nartifacts = "../proofs"\n',
+    ".gitignore": "target\n",
+}
 FILES = {
     "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n[workspace]\n',
     "Cargo.lock": 'version = 4\n\n[[package]]\nname = "demo"\nversion = "0.1.0"\n',
@@ -161,21 +195,125 @@ class Probe(Workspace):
         out = self.root / "target/lawful"
         out.mkdir(parents=True)
         self.write("src/store/mod.rs", "pub trait T {\n    fn f(&self) -> u8 {\n        1\n    }\n}\n")
+        # Implementations away from their type: Charon names a method through its type, and a
+        # method of a trait implementation through the implementation.
+        self.write("src/store/ops.rs", OPS)
+        with (self.root / "src/lib.rs").open("a") as source:
+            source.write("pub mod store;\n")
+        with (self.root / "src/store/mod.rs").open("a") as source:
+            source.write("pub mod ops;\n")
+        cfg = lawful.resolve(self.root, metadata, lawful.config(self.root, True))
 
         def pattern(target, selected=None):
-            with contextlib.chdir(self.root):
-                package, found, function = lawful.probe_pattern(self.root, out, {}, metadata, target, selected)
+            with contextlib.chdir(self.root), contextlib.redirect_stderr(io.StringIO()):
+                package, found, function = lawful.probe_pattern(self.root, out, cfg, metadata, target, selected)
             return package["name"], found, function and function["is_async"]
 
-        self.assertEqual(pattern("src/lib.rs:6"), ("demo", "demo::_::check", False))
+        self.assertEqual(pattern("src/lib.rs:6"), ("demo", "demo::Store::check", False))
         self.assertEqual(pattern("src/lib.rs:20"), ("demo", "demo::free", False))
-        self.assertEqual(pattern("src/lib.rs:24"), ("demo", "demo::_::put", True))
+        self.assertEqual(pattern("src/lib.rs:24"), ("demo", "demo::Store::put", True))
         self.assertEqual(pattern("src/store/mod.rs:3"), ("demo", "demo::store::T::f", False))
+        self.assertEqual(pattern("src/store/ops.rs:5"), ("demo", "demo::Store::far", False))
+        self.assertEqual(pattern("src/store/ops.rs:11"),
+                         ("demo", "{impl core::convert::From for demo::Store}", False))
+        self.assertEqual(pattern("src/store/ops.rs:17"),
+                         ("demo", "{impl core::convert::From for _}", False))
         self.assertEqual(pattern("crate::_::check", ["demo"]), ("demo", "demo::_::check", None))
         with self.assertRaisesRegex(ValueError, "no production function"):
             pattern("src/lib.rs:1")
         with self.assertRaisesRegex(ValueError, "one -p PACKAGE"):
             pattern("demo::free")
+
+
+class Unselected(unittest.TestCase):
+    """Without -p, a package that names no formal code need not compile with cfg(lawful)."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve() / "workspace"
+        for name, text in BROKEN.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text.replace("{version}", lawful.VERSION))
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+
+    def track(self, *args):
+        result = subprocess.run([sys.executable, SCRIPT, "track-claims", *args], cwd=self.root,
+                                capture_output=True, text=True)
+        return result.returncode, result.stderr
+
+    def test_a_package_without_formal_code_is_skipped_and_reported(self):
+        code, output = self.track()
+        self.assertEqual(code, 0, output)
+        self.assertIn("Skipped broken", output)
+        self.assertIn("Found claim demo::formal::claims::holds", output)
+
+    def test_a_selected_package_must_compile(self):
+        code, output = self.track("-p", "broken")
+        self.assertNotEqual(code, 0)
+        self.assertIn("not with cfg(lawful)", output)
+
+    def test_a_package_that_names_formal_code_must_compile(self):
+        with (self.root / "broken/src/lib.rs").open("a") as source:
+            source.write("pub trait LawfulThing {}\n")
+        code, output = self.track()
+        self.assertNotEqual(code, 0)
+        self.assertIn("cargo doc failed with cfg(lawful) on broken", output)
+
+
+class Stamps(Workspace):
+    def test_the_generated_doc_lines_are_no_input_once_written(self):
+        out, proofs = self.root / "target/lawful", self.root / "proofs"
+        claims = ("/// States it.\n/// Link to production: calls `Store::check`.\n"
+                  "/// Depends 10% on formal code (statement 10%, assumptions 0%, plumbing 0%) of 9 lines.\n"
+                  "pub fn holds() -> bool {\n    true\n}\n")
+        self.write("src/formal/claims.rs", claims)
+        self.write("lawful.toml", f'version = "{lawful.VERSION}"\n')
+        before = lawful.source_inputs(self.root, out, proofs)
+        apart = lawful.source_inputs(self.root, out, proofs, generated=False)
+        for name in ("manifest.json", "extraction.json"):
+            lawful.save(out / name, dict(inputs=dict(source=before, bundle="b")))
+        # What coverage --write changes: the two lines.
+        self.write("src/formal/claims.rs", claims.replace("calls", "runs").replace("10%", "20%"))
+        lawful.restamp(self.root, out, proofs, before, apart)
+        after = lawful.source_inputs(self.root, out, proofs)
+        self.assertNotEqual(after, before)
+        self.assertEqual(lawful.load(out / "manifest.json")["inputs"], dict(source=after, bundle="b"))
+        self.assertEqual(lawful.load(out / "extraction.json")["inputs"]["source"], after)
+        # Any other change leaves the stamps, so the extraction is stale.
+        self.write("src/formal/claims.rs", claims.replace("true", "false"))
+        lawful.restamp(self.root, out, proofs, after, apart)
+        self.assertEqual(lawful.load(out / "manifest.json")["inputs"]["source"], after)
+
+
+class Failures(unittest.TestCase):
+    def test_a_failure_is_shown_without_progress_bars(self):
+        stderr = io.StringIO()
+        output = ("   Compiling a\n    Building [=====>   ] 3/9: a\r    Building [======>  ] 4/9: a\r"
+                  "error: wrong\n\x1b[?25lTranslated functions:  [###---]  1/87 x\n"
+                  "[\x1b[91mError\x1b[39m] Unreachable\n")
+        with contextlib.redirect_stderr(stderr):
+            lawful.show_failure(output)
+        self.assertEqual(stderr.getvalue().splitlines()[:3], ["   Compiling a", "error: wrong", "[Error] Unreachable"])
+
+    def test_the_options_that_other_packages_share(self):
+        cfg = dict(package={"a": dict(charon=["--opaque=x::E", "--include=a::f"]),
+                            "b": dict(charon=["--opaque=x::E"]), "c": dict(charon=["--include=c::g"])})
+        self.assertEqual(lawful.shared_options(cfg, "d"), ["--opaque=x::E"])
+        self.assertEqual(lawful.shared_options(cfg, "a"), [])
+
+    def test_a_native_axiom_is_warned_of_before_the_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proofs = Path(directory)
+            (proofs / "Gen").mkdir()
+            (proofs / "Gen/Funs.lean").write_text("theorem g : True := by native_decide\n")
+            (proofs / "Holds.lean").write_text("-- bv_decide would do\ntheorem t : True := by\n  bv_decide\n")
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                lawful.native_axioms(proofs)
+            self.assertIn("Holds.lean:3 uses bv_decide", stderr.getvalue())
+            self.assertEqual(stderr.getvalue().count("Warning"), 1)
 
 
 def name(*elements):
@@ -217,9 +355,13 @@ class Patterns(unittest.TestCase):
             lawful.hints("error: Funs.lean:8:1: failed to synthesize instance of type class\n"
                          "  Discriminant Ordering ?m.15\n")
             lawful.hints("nothing known")
+            # Aeneas names -ignore-drop-code, which lawful.toml rejects: say what it accepts.
+            lawful.hints("[Error] Can not instantiate a type parameter with `dep::Error`: the trait object "
+                         "type `(dyn core::error::Error + 'static)` may hide a type which implements `Drop`.")
         self.assertIn("--mir=elaborated", stderr.getvalue())
         self.assertIn("Discriminant instance", stderr.getvalue())
-        self.assertEqual(stderr.getvalue().count("Hint"), 2)
+        self.assertIn("--opaque=dep::Error in charon", stderr.getvalue())
+        self.assertEqual(stderr.getvalue().count("Hint"), 3)
 
 
 class Sysroot(unittest.TestCase):
