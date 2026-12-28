@@ -12,139 +12,174 @@ from .models import model_inputs
 from .proofs import prove, scaffold, scaffold_contracts
 from .derive import derive_and_extract
 
-def pipeline(action, root, out, cfg, selected, metadata, artifacts, laws_module=LAWS_MODULE,
-             parts=None, law=None, module=None):
-    """Run action on the selected packages. The proofs of a package are the Lean library
-    <artifacts>/<Lib>, which is not an input of the extraction."""
-    inputs = dict(source=source_inputs(root, out, artifacts),
-                  bundle=fingerprint(BUNDLE, files(BUNDLE)), models=model_inputs(root, cfg))
-    chosen = packages(root, metadata, selected)
-    manifest_path = out / "manifest.json"
-    # extract tracks the laws again when the source changed since they were tracked.
-    tracked = load(manifest_path) if action == "extract" else None
-    if action in ("track-laws", "check") or (
-            action == "extract" and (not tracked or tracked["inputs"] != inputs)):
-        manifest_path.unlink(missing_ok=True)
+class Pipeline:
+    """The steps over the selected packages of one workspace, and what the output directory records
+    of them: manifest.json (the laws tracked), extraction.json (the receipt of each extraction)
+    and report.json (what was proved). Each record names the inputs it is of."""
+
+    def __init__(self, root, out, cfg, selected, metadata, artifacts, laws_module):
+        self.root, self.out, self.cfg, self.selected = root, out, cfg, selected
+        self.metadata, self.artifacts, self.laws_module = metadata, artifacts, laws_module
+        self.inputs = dict(source=source_inputs(root, out, artifacts),
+                           bundle=fingerprint(BUNDLE, files(BUNDLE)), models=model_inputs(root, cfg))
+        self.chosen = packages(root, metadata, selected)
+        self.manifest_path = out / "manifest.json"
+        self.receipt_path, self.report_path = out / "extraction.json", out / "report.json"
+        self.entries = []
+
+    def track(self):
+        """Document the packages and record their lawful implementations, contracts and laws."""
+        self.manifest_path.unlink(missing_ok=True)
         entries = {}
-        documented = document(root, out, cfg, chosen,
-                              laws_module=None if selected else laws_module)
+        documented = document(self.root, self.out, self.cfg, self.chosen,
+                              laws_module=None if self.selected else self.laws_module)
         for package in documented:
-            impls = discover(out, package)
-            laws = law_modules(out, package, laws_module)
+            impls = discover(self.out, package)
+            laws = law_modules(self.out, package, self.laws_module)
             if not impls and not laws:
                 continue
             entry = dict(
                 package=package["name"], cargo=package["name"], crate=package["crate"],
                 manifest=package["manifest_path"], lib=camel(package["crate"]),
-                impls=impls, contracts=contract_paths(out, package), laws=laws)
-            entries.update((e["package"], e) for e in split_parts(cfg, entry))
+                impls=impls, contracts=contract_paths(self.out, package), laws=laws)
+            entries.update((e["package"], e) for e in split_parts(self.cfg, entry))
         if not entries:
             raise ValueError("found no implementation of a Lawful trait and no law "
-                             f"(functions returning bool in a module {laws_module})")
-        assume_elsewhere(root, out, cfg, metadata, entries.values())
-        manifest = dict(inputs=inputs, packages=entries)
-        save(manifest_path, manifest)
-    else:
-        manifest = load(manifest_path)
+                             f"(functions returning bool in a module {self.laws_module})")
+        assume_elsewhere(self.root, self.out, self.cfg, self.metadata, entries.values())
+        manifest = dict(inputs=self.inputs, packages=entries)
+        save(self.manifest_path, manifest)
+        return manifest
+
+    def tracked(self):
+        """The record of the laws, which must be of these inputs."""
+        manifest = load(self.manifest_path)
         if not manifest:
             raise ValueError("run cargo lawful track-laws first")
-        if manifest["inputs"] != inputs:
+        if manifest["inputs"] != self.inputs:
             raise ValueError("the source or cargo-lawful changed: rerun track-laws")
-    names = [n for p in chosen for n, e in manifest["packages"].items() if e["cargo"] == p["name"]]
-    if selected and len({manifest["packages"][n]["cargo"] for n in names}) != len(set(selected)):
-        raise ValueError("a selected package has no tracked lawful implementation or law: "
-                         "rerun track-laws")
-    if parts:
-        known = sorted({n.partition(".")[2] for n in names} - {""})
-        if unknown := sorted(set(parts) - set(known)):
-            raise ValueError(f"no part {', '.join(unknown)} among the tracked parts: {', '.join(known) or 'none'}")
-        names = [n for n in names if n.partition(".")[2] in parts]
-    if law:
-        names = [n for n in names for m in manifest["packages"][n]["laws"]
-                 if any(law in (c, f"{m['module']}::{c}") for c in m["laws"])]
-        if not names:
-            raise ValueError(f"no tracked law {law}")
-    entries = [dict(manifest["packages"][n], proofs=str(artifacts / manifest["packages"][n]["lib"]))
-               for n in dict.fromkeys(names)]
-    by_name = {p["name"]: p for p in chosen}
-    receipt_path, report_path = out / "extraction.json", out / "report.json"
+        return manifest
 
-    def proofs_of(entry):
-        return Path(entry["proofs"])
+    def select(self, manifest, parts, law):
+        """Keep the entries of the chosen packages, of parts and of the part that holds law, each
+        with the directory of its proofs: the Lean library <artifacts>/<Lib>, which is not an
+        input of the extraction."""
+        tracked = manifest["packages"]
+        names = [n for p in self.chosen for n, e in tracked.items() if e["cargo"] == p["name"]]
+        if self.selected and len({tracked[n]["cargo"] for n in names}) != len(set(self.selected)):
+            raise ValueError("a selected package has no tracked lawful implementation or law: "
+                             "rerun track-laws")
+        if parts:
+            known = sorted({n.partition(".")[2] for n in names} - {""})
+            if unknown := sorted(set(parts) - set(known)):
+                raise ValueError(f"no part {', '.join(unknown)} among the tracked parts: "
+                                 f"{', '.join(known) or 'none'}")
+            names = [n for n in names if n.partition(".")[2] in parts]
+        if law:
+            names = [n for n in names for m in tracked[n]["laws"]
+                     if any(law in (c, f"{m['module']}::{c}") for c in m["laws"])]
+            if not names:
+                raise ValueError(f"no tracked law {law}")
+        self.entries = [dict(tracked[n], proofs=str(self.artifacts / tracked[n]["lib"]))
+                        for n in dict.fromkeys(names)]
 
-    def state():
-        return dict(inputs=inputs,
-                    generated={e["package"]: fingerprint(out / "gen" / e["package"],
-                                                         files(out / "gen" / e["package"]))
-                               for e in entries})
+    def generated(self):
+        """The digest of the extraction of each entry."""
+        return {e["package"]: fingerprint(self.out / "gen" / e["package"],
+                                          files(self.out / "gen" / e["package"]))
+                for e in self.entries}
 
-    def proved():
-        return dict(state(), proofs={e["package"]: fingerprint(proofs_of(e), files(proofs_of(e)))
-                                     for e in entries})
+    def proofs(self):
+        """The digest of the proofs of each entry."""
+        return {e["package"]: fingerprint(Path(e["proofs"]), files(Path(e["proofs"])))
+                for e in self.entries}
 
-    result = dict(packages=entries)
-    if action in ("status", "coverage", "audit"):
-        receipt, report = load(receipt_path) or {}, load(report_path) or {}
-        current = state()
-        result["extracted"] = all(receipt.get("inputs") == inputs
-                                  and receipt.get("generated", {}).get(e["package"])
-                                  == current["generated"][e["package"]] for e in entries)
-        if action == "coverage":
-            return result
-        now = proved()
-        result["proved"] = result["extracted"] and all(
-            report.get("proofs", {}).get(e["package"]) == now["proofs"][e["package"]]
-            and report.get("generated", {}).get(e["package"]) == now["generated"][e["package"]]
-            for e in entries)
-        return result
-    if action == "track-laws":
-        return result
-    if action in ("extract", "check"):
-        report_path.unlink(missing_ok=True)
-        receipt = load(receipt_path) or {}
-        if receipt.get("inputs") != inputs:
-            receipt = dict(inputs=inputs, generated={})
+    def extracted(self):
+        """Whether the receipt is of these inputs and of the extraction on disk."""
+        receipt, generated = load(self.receipt_path) or {}, self.generated()
+        return receipt.get("inputs") == self.inputs and all(
+            receipt.get("generated", {}).get(name) == digest for name, digest in generated.items())
+
+    def proved(self):
+        """Whether what was proved is the extraction and the proofs on disk."""
+        report, generated, proofs = load(self.report_path) or {}, self.generated(), self.proofs()
+        return all(report.get("proofs", {}).get(e["package"]) == proofs[e["package"]]
+                   and report.get("generated", {}).get(e["package"]) == generated[e["package"]]
+                   for e in self.entries)
+
+    def extract(self):
+        """Extract each entry, and scaffold the proofs of one that has none. Returns the entries
+        that failed, with why: the others are still extracted, and stay to be proved."""
+        self.report_path.unlink(missing_ok=True)
+        receipt = load(self.receipt_path) or {}
+        if receipt.get("inputs") != self.inputs:
+            receipt = dict(inputs=self.inputs, generated={})
+        by_name = {p["name"]: p for p in self.chosen}
         failed = {}
-        for entry in entries:
+        for entry in self.entries:
             try:
                 receipt["generated"].pop(entry["package"], None)
-                save(receipt_path, receipt)
+                save(self.receipt_path, receipt)
                 receipt["generated"][entry["package"]] = derive_and_extract(
-                    root, out, cfg, by_name[entry["cargo"]], entry)
-                save(receipt_path, receipt)
-                fresh, trial = not proofs_of(entry).exists(), None
+                    self.root, self.out, self.cfg, by_name[entry["cargo"]], entry)
+                save(self.receipt_path, receipt)
+                fresh, trial = not Path(entry["proofs"]).exists(), None
                 if entry.get("contracts"):
-                    trial = scaffold_contracts(root, out, cfg, entry)
+                    trial = scaffold_contracts(self.root, self.out, self.cfg, entry)
                 if fresh:
-                    scaffold(root, out, cfg, entry, trial)
+                    scaffold(self.root, self.out, self.cfg, entry, trial)
             except (ValueError, subprocess.CalledProcessError) as error:
-                # The other packages and parts are still extracted and proved.
-                if len(entries) == 1:
+                if len(self.entries) == 1:
                     raise
                 failed[entry["package"]] = str(error)
                 status("Failed", f"the extraction of {entry['package']}: {error}", "1;31")
+        self.entries[:] = [e for e in self.entries if e["package"] not in failed]
+        return failed
+
+    def prove(self, law, module):
+        """Build the proofs against the extraction, which must be current, and record what is
+        proved. With module, only that module is built, and nothing is recorded."""
+        if not self.extracted():
+            raise ValueError("missing or stale extraction: rerun extract")
+        generated, proofs = self.generated(), self.proofs()
+        prove(self.root, self.out, self.cfg, self.entries, law, module)
+        if module:
+            return
+        report = load(self.report_path) or {}
+        if report.get("inputs") != self.inputs:
+            report = dict(inputs=self.inputs, generated={}, proofs={})
+        report["generated"].update(generated)
+        report["proofs"].update(proofs)
+        save(self.report_path, report)
+
+
+def pipeline(action, root, out, cfg, selected, metadata, artifacts, laws_module=LAWS_MODULE,
+             parts=None, law=None, module=None):
+    """Run action on the selected packages: a step (track-laws, extract, prove, check, status), or
+    the selection of a report over a current extraction (coverage, audit). Returns the entries of
+    the packages, with whether they are extracted and proved where the action tells."""
+    steps = Pipeline(root, out, cfg, selected, metadata, artifacts, laws_module)
+    # extract tracks the laws again when the source changed since they were tracked.
+    stale = action == "extract" and (load(steps.manifest_path) or {}).get("inputs") != steps.inputs
+    manifest = steps.track() if action in ("track-laws", "check") or stale else steps.tracked()
+    steps.select(manifest, parts, law)
+    result = dict(packages=steps.entries)
+    if action in ("status", "coverage", "audit"):
+        result["extracted"] = steps.extracted()
+        if action != "coverage":
+            result["proved"] = result["extracted"] and steps.proved()
+        return result
+    if action in ("extract", "check"):
+        failed = steps.extract()
         if failed:
             result["failed"] = failed
-            entries[:] = [e for e in entries if e["package"] not in failed]
-            if action == "extract" or not entries:
+            if action == "extract" or not steps.entries:
                 raise ValueError(f"the extraction of {', '.join(failed)} failed")
         result["extracted"] = not failed
     if action in ("prove", "check"):
-        receipt, current = load(receipt_path) or {}, state()
-        if receipt.get("inputs") != inputs or any(
-                receipt.get("generated", {}).get(e["package"]) != current["generated"][e["package"]]
-                for e in entries):
-            raise ValueError("missing or stale extraction: rerun extract")
-        before = proved()
-        prove(root, out, cfg, entries, law, module)
+        steps.prove(law, module)
         if module:
             return result
-        report = load(report_path) or {}
-        if report.get("inputs") != inputs:
-            report = dict(inputs=inputs, generated={}, proofs={})
-        report["generated"].update(before["generated"])
-        report["proofs"].update(before["proofs"])
-        save(report_path, report)
         result["proved"] = True
         if result.get("failed"):
             raise ValueError(f"the extraction of {', '.join(result['failed'])} failed; the rest is proved")
