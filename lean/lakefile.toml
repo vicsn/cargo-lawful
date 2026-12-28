@@ -1,0 +1,12 @@
+name = "lawful_check"
+defaultTargets = ["LawfulCheck"]
+
+# Aeneas's Lean library from the vicsn fork: upstream 8f4466db with models of more standard
+# library items. It must match the Aeneas build named by release in lawful.toml.
+[[require]]
+name = "aeneas"
+git = { url = "https://github.com/vicsn/aeneas", subDir = "backends/lean" }
+rev = "d3c96fd7c299363b924a3cca7c08b8ecab2ad138"
+
+[[lean_lib]]
+name = "LawfulCheck"

@@ -1,0 +1,60 @@
+# Related tools and future work
+
+## Rust verification tools
+
+✅ means the linked workflow documents the feature. ❌ means the workflow omits it or
+the documentation does not establish support. The experimental row shows design goals.
+
+| Tool | Backend | Method specs | Custom laws | Native laws | Law checks | Impl discovery | Program extraction |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **cargo-lawful** | Lean 4 | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| [Creusot][creusot] | Why3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
+| [Verus][verus] | Z3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
+| Verus + Charon/Aeneas (experimental proposal) | Z3, Lean 4 | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ |
+| [TraitInv][traitinv] | Kani | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ |
+| [Prusti][prusti] | Viper / SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| [Flux][flux] | SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| [VeriFast][verifast] | Symbolic execution / SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| [RefinedRust (2026 extension)][refinedrust] | Rocq / Iris | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| [hax][hax] | Lean, F*, Rocq and others | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| [Keal][keal] | Lean 4 | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| [rocq-of-rust][rocq-of-rust] | Rocq | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+
+The laws of this table are those of a trait.
+
+- **Method specs** express preconditions, postconditions or refinements on Rust methods.
+- **Custom laws** let authors state a property across calls that each implementation
+  must prove, such as [toggling twice restores the original value](../tests/aeneas/parent/src/lib.rs).
+- **Native laws** let Rust tests run the same law as a predicate.
+- **Law checks** generate proof obligations or test harnesses for the trait's laws on a
+  given implementation. TraitInv checks predefined trait laws within Kani's bounds.
+- **Impl discovery** automatically lists downstream implementations to check. cargo-lawful
+  finds explicit, non-blanket `Lawful*` implementations in the selected packages.
+- **Program extraction** translates Rust bodies into definitions in Lean or Rocq.
+
+The proposed Verus fork would preserve trait specifications before erasure and prove them
+in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Verus's
+[assumptions about unverified implementations][verus-external].
+
+[creusot]: https://guide.creusot.rs/logic_functions/lemma_law.html
+[verus]: https://verus-lang.github.io/verus/guide/traits.html
+[verus-external]: https://verus-lang.github.io/verus/guide/external_trait_specifications.html
+[traitinv]: https://www.andrew.cmu.edu/user/liminjia/research/papers/rust-vmcai24.pdf
+[prusti]: https://github.com/prusti/prusti/blob/main/prusti-tests/tests/verify/fail/trait-contracts-refinement/refine-behavioural.rs
+[flux]: https://github.com/flux-rs/flux/blob/main/tests/tests/neg/surface/trait-subtyping05.rs
+[verifast]: https://github.com/verifast/verifast/blob/master/tests/rust/purely_unsafe/traits0_error.rs
+[refinedrust]: https://doi.org/10.1145/3839484
+[hax]: https://pereq.dev/hax/manual/
+[keal]: https://github.com/QED-it/keal
+[rocq-of-rust]: https://github.com/formal-land/rocq-of-rust
+
+## Future work
+
+* `--transitive`: check the lawful implementations of the dependencies that a package reaches as
+  well, by starting Charon from every implementation of a lawful trait in the translation.
+  Rustdoc of the workspace does not show them, so each workspace proves its own implementations.
+* Fewer assumptions: drop from `-abstract-externals` the functions that only calls no input
+  reaches make, and assume of each function that it returns on the inputs the trait laws give it
+  rather than on every input (a change to `#check_lawful`).
+* Invariants and measures computed with arithmetic: `lawful_loop` takes the argument of a marker
+  only when it is computed without calls.
