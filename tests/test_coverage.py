@@ -68,10 +68,9 @@ class Links(unittest.TestCase):
             for c in CALLS if "::" not in c))
         (self.root / "doc.json").write_text(json.dumps(rustdoc()))
         self.excused = ["decodes_only"]
-        self.tested, self.unlinked, self.helpers = {"decode": "decode"}, ["chunk"], []
+        self.unlinked, self.helpers = ["chunk", "decode"], []
 
     def run_script(self, *mode, calls=CALLS):
-        tested = ", ".join(f'{{ model = "{RULES}{m}", function = "{f}" }}' for m, f in self.tested.items())
         (self.root / "lawful.toml").write_text(f"""
 [[coverage.exceptions]]
 module = "{TARGET}"
@@ -84,7 +83,6 @@ model = "{RULES}check"
 function = "check"
 [[coverage.models]]
 module = "{TARGET}"
-tested = [{tested}]
 unlinked = {json.dumps([RULES + m for m in self.unlinked])}
 helpers = {json.dumps([RULES + m for m in self.helpers])}
 """)
@@ -108,8 +106,8 @@ helpers = {json.dumps([RULES + m for m in self.helpers])}
         self.assertEqual(self.links(), {
             "matches": "calls `check`.",
             "binds": "`check` proved (`matches`).",
-            "decodes": "`check` proved (`matches`); `decode` TESTED ONLY.",
-            "decodes_only": "`decode` TESTED ONLY; no proved link (the reason).",
+            "decodes": "`check` proved (`matches`); `decode` MODEL ONLY.",
+            "decodes_only": "`decode` MODEL ONLY; no proved link (the reason).",
             "chunk": "calls `check`; `chunk` MODEL ONLY.",
         })
         self.assertNotIn("Public entrypoint", (self.root / LAWS).read_text())
@@ -118,13 +116,13 @@ helpers = {json.dumps([RULES + m for m in self.helpers])}
     def test_a_stale_line_fails(self):
         self.run_script("--write")
         path = self.root / LAWS
-        path.write_text(path.read_text().replace("TESTED ONLY", "proved", 1))
+        path.write_text(path.read_text().replace("`decode` MODEL ONLY.", "`decode` proved.", 1))
         code, out = self.run_script("--check")
         self.assertEqual(code, 1)
         self.assertIn("decodes: stale Link to production doc line", out)
 
     def test_an_undeclared_model_fails(self):
-        self.tested = {}
+        self.unlinked = ["chunk"]
         code, out = self.run_script()
         self.assertEqual(code, 1)
         self.assertIn(f"laws run {RULES}decode of a model file", out)
@@ -137,20 +135,19 @@ helpers = {json.dumps([RULES + m for m in self.helpers])}
         self.assertEqual(code, 0, out)
         self.assertNotIn("fits", out)
 
-    def test_a_tested_model_needs_an_exception(self):
+    def test_a_law_on_a_model_alone_needs_an_exception(self):
         self.excused = []
         code, out = self.run_script()
         self.assertEqual(code, 1)
         self.assertIn("decodes_only: neither calls a public library function", out)
 
     def test_wrong_declarations_fail(self):
-        good = self.tested
-        for tested, helpers, error in [
-            ({"encode": "missing"}, [], "stands for missing, which is no public library function"),
-            ({}, ["absent"], "which no law reaches"),
-            ({"check": "check"}, [], "both a refinement bridge and in coverage.models"),
+        good = self.unlinked
+        for unlinked, helpers, error in [
+            ([], ["absent"], "which no law reaches"),
+            (["check"], [], "both a refinement bridge and in coverage.models"),
         ]:
-            self.tested, self.helpers = {**good, **tested}, helpers
+            self.unlinked, self.helpers = [*good, *unlinked], helpers
             code, out = self.run_script()
             self.assertEqual(code, 1)
             self.assertIn(error, out)

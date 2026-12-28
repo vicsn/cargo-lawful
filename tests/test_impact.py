@@ -133,7 +133,7 @@ class Impact(Workspace):
             + row("matches", "demo::{demo::Store}::check", "src/lib.rs", 4, 7))
         (coverage / "public.tsv").write_text(
             f"{LAWS}\tmatches\tcalls `Store::check`\n"
-            f"{LAWS}\tbinds\t`Store::check` proved (`matches`); `Store::decode` TESTED ONLY\n")
+            f"{LAWS}\tbinds\t`Store::check` proved (`matches`); `decode` MODEL ONLY\n")
         self.write("lawful.toml", f'version = "{lawful.VERSION}"\n[[coverage.refinements]]\n'
                                   f'module = "{LAWS}"\nlaw = "matches"\n'
                                   'model = "demo::lawful::environment::rules::check"\nfunction = "Store::check"\n')
@@ -167,7 +167,6 @@ class Impact(Workspace):
         self.assertIn(f"1 law of {LAWS} runs it: matches", reached)
         self.assertIn("1 more rely on it through the refinement matches: binds", reached)
         self.assertIn("Store::decode  src/lib.rs:9-11", unreached)
-        self.assertIn("only tests compare it with the model that 1 laws run: binds", unreached)
         self.assertIn("Store::put  src/lib.rs:24-24  async", unreached)
         self.assertNotIn("idle", out)
         self.assertNotIn("free", out)

@@ -161,8 +161,7 @@ counted and left out, as are lawful modules and tests. It reads the traces of th
 * **Reached by laws**: the laws that run it, and those that rely on it through a
   [refinement](#law-coverage). The change may have made them false, or made them say too little:
   prove them again, and read their statements against the new code.
-* **Reached by no law**: nothing is proved of it. It marks the `async` ones, and those whose model
-  is only tested against production.
+* **Reached by no law**: nothing is proved of it. It marks the `async` ones.
 * **No longer there**: a law or model that named it is out of date.
 
 If the traces are of another source, it matches functions by name and says so; without traces, or
@@ -235,10 +234,9 @@ function = "Scheme::check"
 
 [[coverage.models]]          # the other functions of a model
 module = "my_crate::lawful::laws"
-tested = [                   # only tests compare them with a public function
-  { model = "my_crate::lawful::environment::rules::decode", function = "Scheme::decode" },
+unlinked = [                 # no law proves them to match a public function
+  "my_crate::lawful::environment::rules::decode",
 ]
-unlinked = []                # they stand for no public function
 helpers = []                 # they are a part of a model
 
 [[coverage.exceptions]]      # laws that neither call a public function nor run a proved model
@@ -251,18 +249,18 @@ reason = "why"
 function as the report displays it, such as `<Type as Trait>::method`. A refinement must reach
 both functions. Other laws in that module reaching the model function then receive credit for the
 public function through that refinement. Coverage fails if lawful code calls a function of a model's
-file that neither the refinements nor the models list. That a test exists is for a reviewer to
-check.
+file that neither the refinements nor the models list.
 
 `--write` ends the doc comment of each law with two lines:
 
 ```rust
-/// Link to production: `Scheme::check` proved (`check_matches_rules`); `Scheme::decode` TESTED ONLY.
+/// Link to production: `Scheme::check` proved (`check_matches_rules`); `decode` MODEL ONLY.
 /// Depends 100% on lawful code (statement 4%, assumptions 22%, plumbing 74%) of 681 lines.
 ```
 
 The first says how the law reaches each public function: it `calls` it, or it runs a model that a
-refinement law `proved` to match it, that is `TESTED ONLY`, or that is `MODEL ONLY`. The second
+refinement law `proved` to match it, or that is `MODEL ONLY`: no law links it to production,
+whether a test compares the two or not. The second
 says how much of what the law runs is lawful code, which an auditor reads. A law about a model
 depends on lawful code alone, whether the model is linked to production or not.
 
@@ -304,7 +302,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.34.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.35.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",

@@ -47,7 +47,7 @@ members) gets a status for each.
 | --- | --- | --- |
 | Law on production | A property of what a public function returns, by calling it. | The function extracts. This is the default. |
 | Refinement | Production's function and a model of it return the same on every input. | Other laws are easier to state on the model. They then hold of production through this one. |
-| Law on a model | A property of the model alone. | The function does not extract. Say that only a test links the model to production, and write that test. |
+| Law on a model | A property of the model alone. | The function does not extract. Say that no law links the model to production: the law is not about production then. |
 | Contract (`contract_*`) | What one function returns, as a step that other proofs reuse. | Several laws call the same function and need the same fact. |
 | Trait law (`Lawful*` trait) | A property that every implementation of a trait must have. | The change adds or alters an implementation of a trait with trait laws. |
 | Assumed trait (`Assumed*`) | What a law takes for granted of a type parameter. | The law holds only where the parameter behaves, and other laws prove that production's types do. |
@@ -72,7 +72,8 @@ the reason. Then, in order of preference:
 1. State the law on a synchronous function that it calls and that holds the logic.
 2. Follow the hint, or add an option that assumes nothing (`--include`, `--opaque` of a function).
    A crate without a table `[package.<name>]` in `lawful.toml` gets one.
-3. Write a model, with a refinement law or a test that compares it with production.
+3. Write a model, with a refinement law that proves it to match production. Without that law,
+   what is proved is about the model only.
 
 Do not change production to make it extract.
 
@@ -101,7 +102,7 @@ cargo lawful prove -p <package> --module <File>   # iterate on one proof file; c
 ```
 
 Every function of `lawful::laws` must be proved, or the check of the package fails. A candidate
-that is not proved goes to `lawful/tests.rs` as a test, not to `laws.rs`.
+that is not proved does not stay in `laws.rs`: keep it as a test in `lawful/tests.rs`, or drop it.
 
 Add no assumption to get a proof through. Where one is needed (`-abstract-externals`, a model of a
 dependency, `--opaque` of a type), write beside it what it assumes and why that holds, and list it
@@ -119,10 +120,10 @@ Report the table of step 1 with its last column filled, each status with its rea
 
 - **proved**: a law that `cargo lawful check` lists as `Proved` and that calls the production function
   of the row. Name the law.
-- **proved on a model**: the law runs a model of the function. Say what links the model to
-  production: a proved refinement law, or only a test.
-- **tested only**: a test of `lawful/tests.rs` runs the property on production.
-- **not attempted**.
+- **proved on a model**: the law runs a model of the function. Name the refinement law that proves
+  the model to match production. Without one, the row is not proved.
+- **not proved**: say what was tried, and why it stopped. A test that passes does not change the
+  status.
 
 A Lean theorem that no law uses is none of these: only what `cargo lawful check` lists counts.
 Describe the rows that are not proved from the code, not from memory of the diff. List the

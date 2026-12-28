@@ -28,24 +28,22 @@ file, name and lines.
 A law passes if its frontier holds a public library function (directly or through a proved
 refinement bridge). A law that does not is an error unless the exceptions list it. A listed exception that passes or does not exist is an error too.
 
-A law may also run a model of a public function that no law proves to match it. An entry of the
-models names such functions of a lawful module by what they stand for:
-  tested     a public library function, which only tests compare it with
-  unlinked   no public function
+A law may also run a model that no law proves to match a public function. An entry of the
+models names such functions of a lawful module:
+  unlinked   a model that no law links to production
   helpers    a part of a model, which does not stand for production on its own
 Models are found by a walk like the frontier's, which goes through every lawful function and stops
 at a model of a public function, as what that model calls is its own business. A model file is one
 that holds a function of the refinements, or one that the models link. Every function of a
 model file that lawful code of another file calls has to be in one of the two lists, so that a new
-model cannot go unnoticed. The script cannot tell whether a test compares the two: a reviewer has to.
+model cannot go unnoticed.
 
 With --write, the script writes a generated `/// Link to production: ...` line into each law's
 doc comment (immediately before `/// Depends ...`, matching trusted.py). With --check, it fails
-if any such line is missing or stale. The line has up to four parts:
+if any such line is missing or stale. The line has up to three parts:
   calls F                     the law runs production's F
   F proved (C)                the law runs a model that the refinement law C proves to match F
-  F TESTED ONLY               the law runs a model that only tests compare with F
-  M MODEL ONLY                the law runs the model M, which stands for no public function
+  M MODEL ONLY                the law runs the model M, which no law links to production
 
 The script prints the same for every law, and writes it as TSV with --tsv.
 """
@@ -286,7 +284,7 @@ def undeclared(reached, files, declared):
     return out
 
 
-def link(direct, proved, tested, unlinked, reason):
+def link(direct, proved, unlinked, reason):
     """The text that says how a law is linked to production."""
     parts = []
     if direct:
@@ -294,8 +292,6 @@ def link(direct, proved, tested, unlinked, reason):
     if proved:
         parts.append(", ".join(f"`{f}` proved (" + ", ".join(f"`{c}`" for c in sorted(proved[f]))
                                + ")" for f in sorted(proved)))
-    if tested:
-        parts.append(", ".join(f"`{f}`" for f in sorted(tested)) + " TESTED ONLY")
     if unlinked:
         parts.append(", ".join(f"`{m.split('::')[-1]}`" for m in sorted(unlinked)) + " MODEL ONLY")
     if reason is not None:
@@ -341,7 +337,7 @@ def read_policy(path):
     """What [coverage] of lawful.toml, which cargo-lawful validated, says about laws:
     exceptions   (module, law) -> reason
     refinements  [(module, law, model function, public function)]
-    models       (module, model function) -> the public function it stands for, "-" or "helper" """
+    models       (module, model function) -> "-" (no law links it to production) or "helper" """
     with open(path, "rb") as file:
         coverage = tomllib.load(file).get("coverage", {})
     exceptions, models = {}, {}
@@ -355,8 +351,6 @@ def read_policy(path):
         for law in entry["laws"]:
             add(exceptions, (entry["module"], law), entry["reason"])
     for entry in coverage.get("models", []):
-        for pair in entry.get("tested", []):
-            add(models, (entry["module"], pair["model"]), pair["function"])
         for key, stands in (("unlinked", "-"), ("helpers", "helper")):
             for model in entry.get(key, []):
                 add(models, (entry["module"], model), stands)
@@ -423,8 +417,6 @@ def main():
             continue
         bridges[target][model_fn].append((pub_display, ref_law))
 
-    displays = {name for crate in public.values() for fns in crate.functions.values()
-                for *_, name in fns}
     targets = {target for target, _ in laws}
     for target in sorted({target for target, _ in models} - targets):
         errors.append(f"{target}: coverage.models names it, but it has no laws")
@@ -433,12 +425,9 @@ def main():
         listed = {model: stands for (module, model), stands in models.items() if module == target}
         both = sorted(set(listed) & set(bridges[target]))
         errors.extend(f"{target}: {model} is both a refinement bridge and in coverage.models" for model in both)
-        for model, stands in sorted(listed.items()):
-            if stands not in ("-", "helper") and stands not in displays:
-                errors.append(f"{target}: {model} stands for {stands}, which is no public library function")
-        # What each model function stands for: True for a public function.
+        # Whether a refinement proves each model function to match a public function.
         known[target] = {model: True for model in bridges[target]}
-        known[target].update({model: stands != "-" for model, stands in listed.items() if stands != "helper"})
+        known[target].update({model: False for model, stands in listed.items() if stands != "helper"})
         paths = collections.defaultdict(set)
         for (module, _), (_, _, reached) in laws.items():
             if module == target:
@@ -458,21 +447,19 @@ def main():
     kinds = collections.Counter()
     for (target, law), (path, root, reached) in sorted(laws.items()):
         direct = direct_public[(target, law)]
-        proved, tested, unlinked = collections.defaultdict(set), set(), set()
+        proved, unlinked = collections.defaultdict(set), set()
         for model in models_run(root, reached, known[target]):
             if model in bridges[target]:
                 for pub_display, ref_law in bridges[target][model]:
                     # A law that calls the function itself needs no refinement to reach it.
                     if pub_display not in direct:
                         proved[pub_display].add(ref_law)
-            elif known[target][model]:
-                tested.add(models[(target, model)])
             else:
                 unlinked.add(model)
         reason = exceptions.get((target, law))
         kinds["call" if direct else "proved" if proved else "none"] += 1
-        kinds["tested"] += bool(tested)
-        result = link(direct, proved, tested, unlinked, reason)
+        kinds["model"] += bool(unlinked)
+        result = link(direct, proved, unlinked, reason)
         if direct or proved:
             if reason is not None:
                 errors.append(f"{target} {law}: listed as an exception, but {result}")
@@ -493,8 +480,8 @@ def main():
             for row in rows:
                 out.write("\t".join(row) + "\n")
     print(f"{len(rows)} laws: {kinds['call']} call a public library function, {kinds['proved']} run "
-          f"only models of which one is proved to match one, {kinds['none']} do neither; {kinds['tested']} run a "
-          "model that is only tested")
+          f"only models of which one is proved to match one, {kinds['none']} do neither; {kinds['model']} run a "
+          "model that no law links to production")
     for error in errors:
         print(f"error: {error}")
     return 1 if errors else 0

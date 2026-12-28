@@ -62,7 +62,7 @@ the same rules, which `cargo lawful lint layout` checks:
    `model.rs` holds only what production does not compute (an honest structure, a symbolic
    instance, an attacker). Where a law runs a model of production's code instead, its doc comment
    says so. Another law proves that production does what the model does, or the doc comment says
-   `TESTED ONLY`.
+   `MODEL ONLY`.
 2. A law holds for every implementation of its traits whose functions return on every input, which
    is all that `#check_laws` assumes. If production's implementation panics outside its documented
    domain, the law is instead stated over a trait `Assumed*` of `environment/model`, whose provided
@@ -151,15 +151,14 @@ A law's doc comment has the form
   | --- | --- |
   | `calls F` | The law runs production's `F`. |
   | `F proved (C)` | The law runs a model of `F`, and the refinement law `C` proves that production's `F` does what the model does. The law holds for production as far as the instances it runs the model on stand for production's. |
-  | `F TESTED ONLY` | The law runs a model of `F` that no law links to production: only tests or fuzzing compare the two. What the law says about `F` is not proved of production. |
-  | `M MODEL ONLY` | The law runs the model function `M`, which stands for no public function. |
+  | `M MODEL ONLY` | The law runs the model function `M`, which no law links to production. What the law says is not proved of production, whether a test compares the two or not. |
   | `no proved link (...)` | The law has neither of the first two parts, for the reason in `coverage.exceptions`. |
 
   The proved links come from `coverage.refinements` of `lawful.toml`, and coverage checks each
-  against the extraction. The other two come from `coverage.models`, which also names
+  against the extraction. The models come from `coverage.models`, which also names
   the helpers in the files of the models. Coverage fails if a law runs a function of such a file that
-  is in neither list. It can not see whether a test compares a model with production, nor that a file
-  which neither list names holds a model: a reviewer has to check both.
+  is in neither list. It can not see that a file which neither list names holds a model: a reviewer
+  has to check that.
 
 ## Lean
 

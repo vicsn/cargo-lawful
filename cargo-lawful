@@ -27,7 +27,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.34.0"
+VERSION = "0.35.0"
 KEYS = {"version", "release", "charon", "aeneas", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -323,18 +323,17 @@ def check_reports(cfg):
         exceptions=dict(required=[("module", str), ("laws", list), ("reason", str)]),
         refinements=dict(required=[(k, str) for k in ("module", "law", "model", "function")]),
         models=dict(required=[("module", str)],
-                    optional=[("tested", None), ("unlinked", list), ("helpers", list)]))
+                    optional=[("unlinked", list), ("helpers", list)]))
     for kind, keys in entries.items():
         listed = coverage.get(kind, [])
         if not isinstance(listed, list):
             raise ValueError(f"{CONFIG}: coverage.{kind} must be an array of tables")
         for entry in listed:
+            if kind == "models" and isinstance(entry, dict) and "tested" in entry:
+                raise ValueError(f"{CONFIG}: tested of [[coverage.models]] is gone since 0.35.0: a model "
+                                 "that no law proves to match production is a model only, whether a "
+                                 "test compares the two or not. List it in unlinked")
             check_table(entry, f"[[coverage.{kind}]]", **keys)
-            pairs = entry.get("tested", [])
-            if not isinstance(pairs, list):
-                raise ValueError(f"{CONFIG}: tested of [[coverage.models]] must be a list of tables")
-            for pair in pairs:
-                check_table(pair, "tested of [[coverage.models]]", [("model", str), ("function", str)])
     lint = cfg.get("lint", {})
     check_table(lint, "[lint]", optional=[("diff", None)])
     if "diff" in lint:
@@ -3042,10 +3041,6 @@ def impact(root, out, cfg, revisions, current, as_json):
                 comments += any(touched)
                 continue
             laws = reaching(function, path, rows, exact)
-            # A model of the function that laws run, which only tests compare with it.
-            tested = sorted(law for (_, law), link in links.items() if any(
-                part.strip().endswith("TESTED ONLY") and f"`{function['name']}`" in part
-                for part in link.split(";")))
             through = {}
             for refinement in refinements:
                 if (refinement["module"], refinement["law"]) in laws:
@@ -3055,7 +3050,7 @@ def impact(root, out, cfg, revisions, current, as_json):
                         if module == refinement["module"] and mark in link)
             report.append(dict(
                 function=function["name"], file=path, lines=[function["start"], function["end"]],
-                is_async=function["is_async"], tested=tested,
+                is_async=function["is_async"],
                 laws=[dict(module=m, law=c, link=links.get((m, c), "")) for m, c in laws],
                 through=through))
     outside = sorted(path for path in changed if path not in listed)
@@ -3098,9 +3093,6 @@ def impact(root, out, cfg, revisions, current, as_json):
               "whether one extracts):")
     for r in unreached:
         print(f"  {r['function']}  {where(r)}{'  async' if r['is_async'] else ''}")
-        if r["tested"]:
-            print(f"    only tests compare it with the model that {len(r['tested'])} laws run: "
-                  f"{', '.join(r['tested'])}")
     if removed:
         print("\nNo longer there (a law or a model that named one is out of date): " + ", ".join(removed))
     if outside:
