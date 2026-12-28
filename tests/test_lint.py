@@ -178,7 +178,7 @@ class Command(Workspace):
         self.write("lawful.toml", f'version = "{lawful.VERSION}"\n')
         self.assertEqual(self.lint()[0], 0)
         self.assertIn("needs a table [lint.diff]", self.lint("diff")[1])
-        self.assertIn("no linter spelling", self.lint("spelling")[1])
+        self.assertIn("invalid choice: 'spelling'", self.lint("spelling")[1])
 
 
 class Config(Workspace):

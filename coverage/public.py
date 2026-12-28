@@ -62,7 +62,7 @@ from pathlib import Path
 # Importing it writes no __pycache__ into the repository.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from trusted import GROUPS, MARKER as DEPENDS_MARKER, ROOT, is_lawful, repo_path, role  # noqa: E402
+from trusted import GROUPS, MARKER as DEPENDS_MARKER, doc_comment, is_lawful, repo_path, role  # noqa: E402
 
 # The roles whose functions the walk to the frontier neither enters nor counts.
 ASSUMPTIONS = GROUPS["assumptions"]
@@ -301,21 +301,7 @@ def link(direct, proved, unlinked, reason):
 
 def update(path, law, text_of_link, write):
     """Set the law's `/// Link to production:` doc line; returns whether it already matched."""
-    full = os.path.join(ROOT, path)
-    text = open(full).readlines()
-    sig = re.compile(rf"^\s*(pub(\([^)]*\))?\s+)?(const\s+)?fn {re.escape(law)}\b")
-    starts = [i for i, line in enumerate(text) if sig.match(line)]
-    if len(starts) != 1:
-        sys.exit(f"{path}: expected one definition of {law}, found {len(starts)}")
-    fn_i = starts[0]
-    end = fn_i
-    while end > 0 and text[end - 1].lstrip().startswith("#["):
-        end -= 1
-    start = end
-    while start > 0 and text[start - 1].lstrip().startswith("///"):
-        start -= 1
-    if start == end:
-        sys.exit(f"{path}: {law} has no doc comment")
+    full, text, start, end = doc_comment(path, law)
     indent = re.match(r"^\s*", text[end - 1]).group(0)
     line = f"{indent}/// Link to production: {text_of_link}.\n"
     # Place before `/// Depends ...` if present, otherwise at the end of the doc comment.

@@ -128,19 +128,30 @@ def doc_line(indent, lines):
     return f"{indent}/// Depends {sum(shares[:-1])}% on lawful code ({split}) of {total} lines.\n"
 
 
-def update(path, law, lines, write):
-    """Set the law's last doc line; returns whether it already held that line."""
+def doc_comment(path, law):
+    """Where the doc comment of a law is: the path of its file, the lines of the file, the index
+    of the first line of the comment and the index after its last, which is that of the law's
+    attributes or of its fn. Exits unless the file defines the law once, with a doc comment."""
     full = os.path.join(ROOT, path)
     text = open(full).readlines()
     sig = re.compile(rf"^\s*(pub(\([^)]*\))?\s+)?(const\s+)?fn {re.escape(law)}\b")
     starts = [i for i, line in enumerate(text) if sig.match(line)]
     if len(starts) != 1:
         sys.exit(f"{path}: expected one definition of {law}, found {len(starts)}")
-    i = starts[0]
-    while i > 0 and text[i - 1].lstrip().startswith("#["):
-        i -= 1
-    if i == 0 or not text[i - 1].lstrip().startswith("///"):
+    end = starts[0]
+    while end > 0 and text[end - 1].lstrip().startswith("#["):
+        end -= 1
+    start = end
+    while start > 0 and text[start - 1].lstrip().startswith("///"):
+        start -= 1
+    if start == end:
         sys.exit(f"{path}: {law} has no doc comment")
+    return full, text, start, end
+
+
+def update(path, law, lines, write):
+    """Set the law's last doc line; returns whether it already held that line."""
+    full, text, _, i = doc_comment(path, law)
     indent = re.match(r"^\s*", text[i - 1]).group(0)
     line = doc_line(indent, lines)
     if MARKER.match(text[i - 1]):
