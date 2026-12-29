@@ -25,19 +25,23 @@ under `target/lawful/audit`, where `cargo lawful impact` reads them.
 
 * **Shared trusted base:** workspace revision, `cargo-lawful` version, Charon/Aeneas `release`,
   pinned third-party Rust `[[models]]` (and `lean-models`), and the `[lint.diff]` baseline.
-* **Per-law and crate-level trusted code:**
-  * `lawful/` files and functions reached, grouped by role (`statement`, `attacker`, `model`,
-    `harness`, `extract`, `other`), plus any `Assumed*` trait laws in the law's signature and the
-    law's [link to production](#link-to-production).
-  * Third-party Rust crate models (`[[models]]`) reached by the law, by crate, file and function.
-  * Exact Aeneas `-abstract-externals` fields actually referenced by each law, matched back to
-    `lawful.toml` and its `# Assumption` comments.
-  * Reachable `--opaque` types (assumed to have pure, non-panicking drops), tagged as explicit
-    (`lawful.toml`), auto-derived (`derived.json`), or external.
-  * Types whose `Drop` implementation `drops.py` verified (`-assume-pure-drop`), and any
-    `LazyLock` / `OnceLock` statics in the extraction.
-  * Package/part-level tooling assumptions from `lawful.toml` (`silence-tracing = true`,
-    `--inline`, `--inline-mut`, stdlib `--include`, and any unclassified options).
+* **What each law reaches**, one entry per law:
+  * its [link to production](#link-to-production), and any `Assumed*` trait laws in its signature;
+  * the `lawful/` files and functions, grouped by role (`statement`, `attacker`, `model`,
+    `harness`, `extract`, `other`);
+  * the functions of third-party crate models, by crate and file;
+  * the Aeneas `-abstract-externals` that it references, matched back to `lawful.toml` and its
+    `# Assumption` comments;
+  * the `--opaque` types that it reaches (assumed to have pure, non-panicking drops), tagged as
+    explicit (`lawful.toml`), auto-derived (`derived.json`), or external.
+
+  A first entry, **Every law**, holds what does not depend on the law, once: the types whose
+  `Drop` implementation `drops.py` verified (`-assume-pure-drop`), any `LazyLock` / `OnceLock`
+  statics in the extraction, and the package/part-level options of `lawful.toml`
+  (`silence-tracing = true`, `--inline`, `--inline-mut`, stdlib `--include`, and any
+  unclassified options).
+
+The JSON report holds the same per law, and for the crate in `summary`.
 
 ### Link to production
 

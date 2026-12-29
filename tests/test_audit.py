@@ -176,8 +176,11 @@ aeneas = [
         md = out_path.read_text()
         self.assertIn("# Lawful Audit Report: demo", md)
         self.assertIn("## Shared Trusted Computing Base", md)
-        self.assertIn("### Audit Checklist", md)
-        self.assertIn("### Per-Law Trusted Dependencies", md)
+        self.assertIn("### What Each Law Reaches", md)
+        # One section: what holds for every law is said once, and an assumption where it is used.
+        self.assertNotIn("Checklist", md)
+        self.assertEqual(md.count("metric_inc returns"), 1)
+        self.assertEqual(md.count("silence-tracing = true"), 1)
         self.assertIn("`bytes`", md)
         self.assertIn("dep::metrics::_::metric_inc", md)
         self.assertNotIn("dep::metrics::_::metric_dec", md)

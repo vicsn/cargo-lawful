@@ -655,32 +655,24 @@ def render_table(laws):
     return out + [""]
 
 
-def render_checklist(s):
-    """What to audit once for the package, each kind under its heading, when there is any."""
-    sections = [
-        ("**Trusted `lawful/` files:**",
-         [f"- **{r}**: " + code(files) for r, files in s["lawful_files_by_role"].items()]),
-        ("**Third-party crate models (`[[models]]`):**",
-         [f"- `{m['crate']}`{' (' + m['source'] + ')' if m.get('source') else ''}: " + code(m["files"])
-          for m in s["model_crates"]]),
-        ("**`-abstract-externals` used by laws:**",
-         [f"- `{ext['key']}` (laws: {code(ext['laws'])})"
-          + (f" — {ext['comment']}" if ext.get("comment") else "") for ext in s["abstract_externals"]]),
-        ("**Reachable opaque types (pure-drop assumption):**",
-         [f"- `{ot['rust'] or ot['lean']}` [{ot['source']}] (laws: {code(ot['laws'])})"
-          for ot in s["opaque_types"]]),
-        ("**Verified pure drops (`drops.py` -> `-assume-pure-drop`):**",
-         [f"- `{d['type']}` ({d['entry']})" for d in s["verified_drops"]]),
-        ("**`LazyLock` / `OnceLock` statics (assumed deterministic and effect-free):**",
-         [f"- `{g}`" for g in s["lazy_globals"]]),
-        ("**Package/part-level tooling assumptions (`lawful.toml`):**",
-         [f"- `{a['option']}` ({a['entry']}): {a['assumption']}" for a in s["package_assumptions"]]),
-    ]
-    out = ["### Audit Checklist", ""]
-    for heading, items in sections:
-        if items:
-            out += [heading, *items, ""]
-    return out
+def render_shared(s):
+    """What holds for every law of the package, whatever the law reaches: the drops and statics
+    of the extraction and the options of lawful.toml. It comes first among the laws."""
+    out = [f"- **Verified pure drop (`drops.py` -> `-assume-pure-drop`):** `{d['type']}` ({d['entry']})"
+           for d in s["verified_drops"]]
+    out += [f"- **`LazyLock` / `OnceLock` static (assumed deterministic and effect-free):** `{g}`"
+            for g in s["lazy_globals"]]
+    out += [f"- **Option** `{a['option']}` ({a['entry']}): {a['assumption']}" for a in s["package_assumptions"]]
+    return ["#### Every law", "", *out, ""] if out else []
+
+
+def by_comment(externals):
+    """The abstracted externals of a law, those that share a comment of lawful.toml together:
+    the comment, or none, and their names."""
+    groups = {}
+    for ext in externals:
+        groups.setdefault(ext.get("comment"), []).append(ext.get("pattern") or ext["field"])
+    return groups.items()
 
 
 def render_functions(prefix, files):
@@ -692,7 +684,7 @@ def render_functions(prefix, files):
 
 
 def render_law(law):
-    """What one law depends on that no proof checks."""
+    """What one law reaches of what no proof checks, with what each assumption rests on."""
     loc = (f" (`{law['file']}:{law['lines'][0]}-{law['lines'][1]}`)"
            if law.get("file") and law.get("lines") else "")
     out = [f"#### `{law['name']}`{loc}", ""]
@@ -711,16 +703,11 @@ def render_law(law):
         out.append("- **Third-party crate models:**")
         for mc in law["model_crates"]:
             out += render_functions(f"`{mc['crate']}` / ", mc["files"])
-    if law["abstract_externals"]:
-        out.append("- **`-abstract-externals` used:**")
-        for ext in law["abstract_externals"]:
-            label = f"`{ext['pattern']}`" if ext.get("pattern") else f"`{ext['field']}`"
-            out.append(f"  - {label}" + (f" (field `{ext['field']}`)" if ext.get("pattern") else ""))
+    for comment, names in by_comment(law["abstract_externals"]):
+        out.append(f"- **`-abstract-externals`:** {code(names)}" + (f" — {comment}" if comment else ""))
     if law["opaque_types"]:
-        out.append("- **Reachable opaque types:**")
-        out += [f"  - `{ot['rust'] or ot['lean']}` [{ot['source']}]" for ot in law["opaque_types"]]
-    if law["package_assumptions"]:
-        out.append("- **Package/part-level assumptions:** " + code(a["option"] for a in law["package_assumptions"]))
+        out.append("- **Reachable opaque types (pure-drop assumption):** "
+                   + ", ".join(f"`{ot['rust'] or ot['lean']}` [{ot['source']}]" for ot in law["opaque_types"]))
     return out + [""]
 
 
@@ -732,8 +719,7 @@ def render_markdown(report):
         if not pkg["laws"]:
             out += ["_No laws or lawful trait implementations found._", ""]
             continue
-        out += render_table(pkg["laws"]) + render_checklist(pkg["summary"])
-        out += ["### Per-Law Trusted Dependencies", ""]
+        out += render_table(pkg["laws"]) + ["### What Each Law Reaches", ""] + render_shared(pkg["summary"])
         for law in pkg["laws"]:
             out += render_law(law)
     return "\n".join(out).rstrip() + "\n"

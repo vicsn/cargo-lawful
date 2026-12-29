@@ -3,6 +3,13 @@
 What each version changed. lawful.toml names the version it is written for, so a workspace
 that moves to a new one reads the entries between the two.
 
+## Unreleased
+
+- The audit report has one section per crate, what each law reaches, instead of a checklist and
+  the laws: an assumption stands with the law that uses it, and what holds for every law (drops,
+  statics, options) comes once, first. The Markdown and PDF reports change; the JSON report
+  does not.
+
 ## 0.39.0
 
 - `cargo lawful coverage` is gone, with its gate and its doc lines. `cargo lawful audit` reports
