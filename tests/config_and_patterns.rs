@@ -160,6 +160,31 @@ fn config_silence_tracing_and_dependency_features() {
 }
 
 #[test]
+fn bindings_must_name_a_law_in_the_part_and_a_lean_constant() {
+    let dir = tempdir().unwrap();
+    let part = r#"[package.demo.part.disk]
+laws = ["disk::laws"]
+[package.demo.part.disk.bindings]
+"demo::disk::laws::read" = "Disk.model"
+"#;
+    write_config(dir.path(), part);
+    let cfg = config(dir.path(), false).unwrap();
+    let mut entry = json!({"cargo": "demo", "lib": "Demo",
+        "laws": [{"module":"demo::disk::laws", "laws": ["read"]}]});
+    let parts = split_parts(&cfg, &entry).unwrap();
+    assert_eq!(parts[0]["bindings"]["demo::disk::laws::read"], "Disk.model");
+    entry["laws"][0]["laws"] = json!(["write"]);
+    assert!(
+        split_parts(&cfg, &entry)
+            .unwrap_err()
+            .to_string()
+            .contains("unknown law")
+    );
+    write_config(dir.path(), &part.replace("Disk.model", "Disk.model]"));
+    assert!(config(dir.path(), false).is_err());
+}
+
+#[test]
 fn config_parts_and_extraction_digest() {
     let dir = tempdir().unwrap();
     let part_toml =

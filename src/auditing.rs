@@ -559,7 +559,12 @@ pub fn audit(
 
     let cfg_path = root.join(CONFIG);
     let derived_path = out.join("derived.json");
+    let bindings: BTreeMap<_, _> = entries
+        .iter()
+        .flat_map(|e| e["bindings"].as_object().into_iter().flatten())
+        .collect();
     let manifest = json!({
+        "law_bindings": bindings,
         "workspace_root": root.to_string_lossy(),
         "workspace_crates": workspace_crates(metadata),
         "git_rev": revision(root),

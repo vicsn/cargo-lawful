@@ -69,6 +69,7 @@
   field("Charon / Aeneas", code(meta.release)),
   if meta.lint_diff_baseline != none { field("Production baseline", code(meta.lint_diff_baseline)) },
   if meta.lean_models != none { field("Lean models", code(meta.lean_models)) },
+  ..meta.at("law_bindings", default: (:)).pairs().map(pair => field("Model binding", [#breakable(pair.first()) #linebreak() #code(pair.last())])),
   ..meta.models.map(m => field("Crate models", [#m.crates.map(code).join(", ") #linebreak() #label(breakable(m.source))])),
 ).filter(x => x != none))
 

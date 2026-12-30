@@ -22,6 +22,12 @@ recognise as a function into `Result` only drops a hypothesis, which makes the s
 stronger. `law% c` writes the statement for a `holds` theorem; the check computes it again, so
 `law%` need not be trusted.
 
+## Model bindings
+
+With an explicit binding the checker checks the extracted law applied to the named
+environment, universally quantified over its remaining input. It accepts no extra
+hypotheses. The choice of environment and its fidelity are trusted.
+
 ## Assumed traits
 
 That every function of an implementation returns on every input is often false: a function may panic
@@ -186,10 +192,44 @@ def checkHolds (holds : Name) (params : List Name) (expected : Expr) (stated : M
         " (native_decide and bv_decide add it: use decide, or prove the fact by its bits)" else ""
       throwError "{holds} depends on the axiom {ax}{advice}"
 
-/-- `#check_laws ns`: checks every law of the namespace `ns`, as described above, and lists
-them. -/
-elab "#check_laws " ns:ident : command => do
-  let ns := ns.getId
+/-- Apply a closed model to the first explicit argument of the extracted law.
+Only implicit type arguments may be inferred. Keep the whole input universal,
+without adding any totality hypotheses about the model or the input. -/
+def boundStatement (law model : Name) : MetaM Expr := do
+  let info ← getConstInfo model
+  unless info.isDefinition && info.levelParams.isEmpty do
+    throwError "binding {model} must be a closed definition"
+  let .const structureName _ := (← whnfR info.type).getAppFn
+    | throwError "binding {model} must be an environment"
+  let env ← getEnv
+  unless isStructure env structureName do throwError "binding {model} must be an environment"
+  let hasOperation ← (getStructureFields env structureName).anyM fun field => do
+    let op ← mkProjection (Lean.mkConst model) field
+    forallTelescope (← inferType op) fun args body => do
+      return !args.isEmpty && (← resultOf? body).isSome
+  unless hasOperation do throwError "binding {model} has no operation returning Result"
+  let applied ← instantiateMVars (← mkAppM law #[Lean.mkConst model])
+  if applied.hasMVar then throwError "binding {model} leaves unresolved arguments of {law}"
+  forallTelescope (← inferType applied) fun args body => do
+    unless args.size == 1 && (← resultOf? body) == some (Lean.mkConst ``Bool) do
+      throwError "binding {model} must leave exactly one input to law {law}"
+    let ok ← mkAppOptM ``Aeneas.Std.Result.ok #[Lean.mkConst ``Bool, Lean.mkConst ``Bool.true]
+    mkForallFVars args (← mkEq (mkAppN applied args) ok)
+
+elab "bound_law% " law:ident " using " model:ident : term => do
+  boundStatement (← realizeGlobalConstNoOverloadWithInfo law) model.getId
+
+declare_syntax_cat lawBinding
+syntax ident " => " ident : lawBinding
+
+/-- Check every law, optionally binding its environment to a named model.
+The generated root names the bindings explicitly and rejects unused entries. -/
+private def checkLaws (ns : Name) (pairs : Array (TSyntax `lawBinding)) : CommandElabM Unit := do
+  let mut bindings : NameMap Name := {}
+  for pair in pairs do
+    let law := ns ++ pair.raw[0].getId
+    if bindings.contains law then throwError "duplicate binding for {law}"
+    bindings := bindings.insert law pair.raw[2].getId
   let env ← getEnv
   let laws := env.constants.fold (init := #[]) fun acc n _ =>
     if n.getPrefix == ns then acc.push n else acc
@@ -198,8 +238,19 @@ elab "#check_laws " ns:ident : command => do
   for c in laws do
     let info ← getConstInfo c
     unless info.isDefinition do throwError "law {c} is not a definition"
-    checkHolds (c ++ `holds) info.levelParams (← liftTermElabM (statement c)) m!"law% {c}"
+    if let some model := bindings.find? c then
+      let expected ← liftTermElabM (boundStatement c model)
+      checkHolds (c ++ `holds) [] expected m!"{c} with {model}"
+      bindings := bindings.erase c
+    else
+      checkHolds (c ++ `holds) info.levelParams (← liftTermElabM (statement c)) m!"law% {c}"
+  unless bindings.isEmpty do throwError "unused law bindings {bindings.toList.map Prod.fst}"
   logInfo m!"checked the laws {laws.toList.map (·.getString!)}\nof {ns}"
+
+elab "#check_laws " ns:ident : command => checkLaws ns.getId #[]
+
+elab "#check_laws " ns:ident " with " "[" pairs:lawBinding,* "]" : command =>
+  checkLaws ns.getId pairs.getElems
 
 /-- The lawful trait that the definition `inst` implements, if any: the structure its type ends
 in, when the last component of that structure's name starts with `Lawful`. Projections of

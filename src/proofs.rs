@@ -566,7 +566,12 @@ pub fn scaffold(
         let ns = lean_name(m["module"].as_str().unwrap_or(""));
         for c in m["laws"].as_array().into_iter().flatten() {
             if let Some(law) = c.as_str() {
-                goals.push((ns.clone(), law.to_string(), format!("law% {law}")));
+                let path = format!("{}::{law}", m["module"].as_str().unwrap_or(""));
+                let statement = match entry["bindings"][&path].as_str() {
+                    Some(model) => format!("bound_law% {law} using {model}"),
+                    None => format!("law% {law}"),
+                };
+                goals.push((ns.clone(), law.to_string(), statement));
             }
         }
     }
@@ -795,7 +800,10 @@ pub fn prove_entry(
             };
             let full_law = format!("{mod_path}::{c_str}");
             listed.insert(full_law.clone());
-            let line = format!("law {full_law}");
+            let line = match entry["bindings"][&full_law].as_str() {
+                Some(model) => format!("law {full_law} with {model}"),
+                None => format!("law {full_law}"),
+            };
             if let Some(filter) = law
                 && filter != c_str
                 && filter != full_law

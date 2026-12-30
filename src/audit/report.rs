@@ -1437,6 +1437,7 @@ pub fn analyze(manifest: &Value, links_path: Option<&Path>) -> Result<Value> {
             "spec_checked": manifest.get("spec_checked").and_then(|v| v.as_bool()).unwrap_or(false),
             "cargo_lawful_version": manifest.get("cargo_lawful_version").cloned().unwrap_or(Value::Null),
             "release": manifest.get("release").cloned().unwrap_or(Value::Null),
+            "law_bindings": manifest.get("law_bindings").cloned().unwrap_or_else(|| json!({})),
             "lean_models": manifest.get("lean_models").cloned().unwrap_or(Value::Null),
             "lint_diff_baseline": manifest.get("lint_diff_baseline").cloned().unwrap_or(Value::Null),
             "models": manifest.get("models").cloned().unwrap_or_else(|| json!([])),
@@ -1513,6 +1514,14 @@ fn render_header(report: &Value) -> Vec<String> {
         && !lm.is_empty()
     {
         out.push(format!("- **Lean models:** `{lm}`"));
+    }
+    if let Some(bindings) = meta.get("law_bindings").and_then(Value::as_object) {
+        for (law, model) in bindings {
+            out.push(format!(
+                "- **Model binding:** `{law}` uses `{}`",
+                model.as_str().unwrap_or_default()
+            ));
+        }
     }
     if let Some(models) = meta.get("models").and_then(|v| v.as_array())
         && !models.is_empty()

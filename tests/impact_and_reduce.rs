@@ -402,6 +402,7 @@ fn reduce_candidates_static_verdict_without_and_flattened() {
     parts.insert(
         "tree".into(),
         PartTable {
+            bindings: BTreeMap::new(),
             laws: vec!["tree::laws".into()],
             charon: vec!["--c".into()],
             aeneas: vec![],

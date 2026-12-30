@@ -102,4 +102,39 @@ of CheckTest.assumed
 #guard_msgs in
 #check_laws CheckTest.assumed
 
+def yes : Parent Nat := ⟨fun _ => ok true⟩
+def no : Parent Nat := ⟨fun _ => ok false⟩
+
+namespace mixed
+
+def read {α : Type} (env : Parent α) (x : α) : Result Bool := env.get x
+
+theorem read.holds : bound_law% read using CheckTest.yes := by
+  intro x
+  rfl
+
+def ordinary (_ : Bool) : Result Bool := ok true
+theorem ordinary.holds : law% ordinary := by intro x; rfl
+
+end mixed
+
+/--
+info: checked the laws [ordinary, read]
+of CheckTest.mixed
+-/
+#guard_msgs in
+#check_laws CheckTest.mixed with [read => CheckTest.yes]
+
+/-- error: CheckTest.mixed.read.holds does not state `CheckTest.mixed.read with CheckTest.no` -/
+#guard_msgs in
+#check_laws CheckTest.mixed with [read => CheckTest.no]
+
+/-- error: CheckTest.mixed.read.holds does not state `law% CheckTest.mixed.read` -/
+#guard_msgs in
+#check_laws CheckTest.mixed
+
+/-- error: duplicate binding for CheckTest.mixed.read -/
+#guard_msgs in
+#check_laws CheckTest.mixed with [read => CheckTest.yes, read => CheckTest.no]
+
 end CheckTest

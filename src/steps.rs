@@ -40,7 +40,14 @@ impl<'a> Pipeline<'a> {
         laws_module: &'a str,
     ) -> Result<Self> {
         let bundle = bundle_dir();
+        let lean_models = crate::lean::lean_models_path(root)?
+            .map(|path| {
+                let dir = root.join(path);
+                fingerprint(&dir, &files(&dir)?, &BTreeMap::new())
+            })
+            .transpose()?;
         let inputs = json!({
+            "lean_models": lean_models,
             "source": source_inputs(root, out, artifacts)?,
             "bundle": fingerprint(&bundle, &files(&bundle)?, &BTreeMap::new())?,
             "models": model_inputs(root, cfg)?,

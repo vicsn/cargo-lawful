@@ -36,6 +36,22 @@ laws = ["tables::lawful::laws"]
 charon = ["--inline=my_crate::Index::new"]
 ```
 
+An optional bindings table specializes named laws to a trusted Lean environment.
+
+```toml
+[package.my-crate.part.tables.bindings]
+"my_crate::tables::lawful::laws::read" = "Tables.model"
+```
+
+The key is the full path of a law tracked in this part. The value names a closed
+Lean definition providing the first explicit argument, a structure with an
+operation returning `Result`. The checker infers implicit types and requires the
+law's own `.holds` theorem to show `∀ input, read Tables.model input = .ok true`.
+Use `bound_law% read using Tables.model` to write this statement. The checker
+adds no hypotheses. Other laws retain the ordinary `law%` check. Review each
+binding and the model's correspondence with the implementation. The audit
+lists these choices. Changes to the Lean model invalidate the cached check.
+
 A table `[package.<name>.part.<part>]` takes modules of laws out of the package's extraction, for
 instance because they need an option that would change what the other proofs read. It uses the
 `charon` and `aeneas` of the workspace and its own, not those of the package's table.

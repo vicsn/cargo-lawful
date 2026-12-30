@@ -52,7 +52,7 @@ fn collect_lean_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn lean_models_path(root: &Path) -> Result<Option<String>> {
+pub(crate) fn lean_models_path(root: &Path) -> Result<Option<String>> {
     let path = root.join(CONFIG);
     if !path.is_file() {
         return Ok(None);
@@ -161,7 +161,19 @@ pub fn project(root: &Path, out: &Path, _cfg: &Config, entries: &[Value]) -> Res
         }
         for m in entry["laws"].as_array().into_iter().flatten() {
             if let Some(mod_path) = m["module"].as_str() {
-                content.push_str(&format!("#check_laws {}\n", lean_name(mod_path)));
+                let mut bindings = Vec::new();
+                for (path, model) in entry["bindings"].as_object().into_iter().flatten() {
+                    if let Some((module, law)) = path.rsplit_once("::")
+                        && module == mod_path
+                    {
+                        bindings.push(format!("{law} => {}", model.as_str().unwrap()));
+                    }
+                }
+                content.push_str(&format!("#check_laws {}", lean_name(mod_path)));
+                if !bindings.is_empty() {
+                    content.push_str(&format!(" with [{}]", bindings.join(", ")));
+                }
+                content.push('\n');
             }
         }
         fs::write(lean.join(format!("{lib}.lean")), content)?;

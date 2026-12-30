@@ -26,7 +26,7 @@ pub const KEYS: &[&str] = &[
 ];
 pub const PACKAGE_KEYS: &[&str] = &["charon", "aeneas", "features"];
 pub const SILENCE: &str = "silence-tracing";
-pub const PART_KEYS: &[&str] = &["laws", "charon", "aeneas"];
+pub const PART_KEYS: &[&str] = &["laws", "charon", "aeneas", "bindings"];
 pub const MODEL_KEYS: &[&str] = &["path", "git", "rev", "crates"];
 pub const DERIVED: &[&str] = &["--exclude", "--start-from"];
 pub const DROPS: &[&str] = &["-assume-pure-drop", "-ignore-drop-code"];
@@ -98,6 +98,8 @@ pub struct ModelSource {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PartTable {
+    #[serde(default)]
+    pub bindings: BTreeMap<String, String>,
     #[serde(default)]
     pub laws: Vec<String>,
     #[serde(default)]
@@ -561,7 +563,8 @@ pub fn config(root: &Path, missing_ok: bool) -> Result<Config> {
                         .and_then(|v| v.as_array())
                         .is_some_and(|a| !a.is_empty());
                     let all_str_lists = opts
-                        .values()
+                        .iter()
+                        .filter_map(|(key, value)| (key != "bindings").then_some(value))
                         .all(|v| v.as_array().is_some_and(|a| a.iter().all(|i| i.is_str())));
                     if opts.keys().any(|k| !part_allowed.contains(k.as_str()))
                         || !laws_ok
@@ -569,10 +572,26 @@ pub fn config(root: &Path, missing_ok: bool) -> Result<Config> {
                         || !all_str_lists
                     {
                         return Err(LawfulError::msg(format!(
-                            "{CONFIG}: [package.{name}.part.{part_name}] must set laws, and may set only {PART_KEYS:?}, all lists of strings"
+                            "{CONFIG}: [package.{name}.part.{part_name}] must set laws, and may set only {PART_KEYS:?}, bindings is a table and other entries are lists of strings"
                         )));
                     }
+                    let bindings: BTreeMap<String, String> = opts
+                        .get("bindings")
+                        .map(|v| v.clone().try_into())
+                        .transpose()?
+                        .unwrap_or_default();
+                    for model in bindings.values() {
+                        if !model.split('.').all(|s| {
+                            s.starts_with(|c: char| c.is_ascii_alphabetic())
+                                && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        }) {
+                            return Err(LawfulError::msg(format!(
+                                "invalid Lean binding name {model:?}"
+                            )));
+                        }
+                    }
                     let pt = PartTable {
+                        bindings,
                         laws: get_str_list(opts, "laws"),
                         charon: get_str_list(opts, "charon"),
                         aeneas: get_str_list(opts, "aeneas"),
@@ -821,6 +840,25 @@ pub fn split_parts(cfg: &Config, entry: &Value) -> Result<Vec<Value>> {
             );
             obj.insert("impls".into(), Value::Array(Vec::new()));
             obj.insert("contracts".into(), Value::Array(Vec::new()));
+            for path in options.bindings.keys() {
+                let known = mine.iter().any(|module| {
+                    module["laws"].as_array().into_iter().flatten().any(|law| {
+                        path == &format!(
+                            "{}::{}",
+                            module["module"].as_str().unwrap_or_default(),
+                            law.as_str().unwrap_or_default()
+                        )
+                    })
+                });
+                if !known {
+                    return Err(LawfulError::msg(format!(
+                        "binding for unknown law {path} in {cargo_name}.{part_name}"
+                    )));
+                }
+            }
+            if !options.bindings.is_empty() {
+                obj.insert("bindings".into(), serde_json::to_value(&options.bindings)?);
+            }
             obj.insert("laws".into(), Value::Array(mine));
             entries.push(part_entry);
         }
