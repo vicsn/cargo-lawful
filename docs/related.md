@@ -5,20 +5,21 @@
 ✅ means the linked workflow documents the feature. ❌ means the workflow omits it or
 the documentation does not establish support. The experimental row shows design goals.
 
-| Tool | Backend | Method specs | Custom laws | Native laws | Law checks | Impl discovery | Program extraction |
-| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **cargo-lawful** | Lean 4 | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| [Creusot][creusot] | Why3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
-| [Verus][verus] | Z3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
-| Verus + Charon/Aeneas (experimental proposal) | Z3, Lean 4 | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ |
-| [TraitInv][traitinv] | Kani | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ |
-| [Prusti][prusti] | Viper / SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| [Flux][flux] | SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| [VeriFast][verifast] | Symbolic execution / SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| [RefinedRust (2026 extension)][refinedrust] | Rocq / Iris | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| [hax][hax] | Lean, F*, Rocq and others | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| [Keal][keal] | Lean 4 | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
-| [rocq-of-rust][rocq-of-rust] | Rocq | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ |
+| Tool | Backend | Method specs | Custom laws | Native laws | Law checks | Impl discovery | Program extraction | Coverage support |
+| --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | --- |
+| **cargo-lawful** | Lean 4 | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ | Audit report (production links, trusted share) + opt-in `audit --spec` (5-check Lean spec verification) |
+| [Djinn][djinn] | SMT (Z3) / Lean | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | Specification-completeness checks (vacuity, domain coverage, existence, unambiguity) |
+| [Creusot][creusot] | Why3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | None built in |
+| [Verus][verus] | Z3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | Spec/exec separation; no built-in spec completeness |
+| Verus + Charon/Aeneas (experimental proposal) | Z3, Lean 4 | ✅ | ✅ | ❌ | ✅ | ❌ | ✅ | Planned spec/body alignment |
+| [TraitInv][traitinv] | Kani | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | Kani reachability / cover checks (bounded) |
+| [Prusti][prusti] | Viper / SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | None built in |
+| [Flux][flux] | SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | None built in |
+| [VeriFast][verifast] | Symbolic execution / SMT | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | None built in |
+| [RefinedRust (2026 extension)][refinedrust] | Rocq / Iris | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | None built in |
+| [hax][hax] | Lean, F*, Rocq and others | ✅ | ❌ | ❌ | ❌ | ❌ | ✅ | None built in |
+| [Keal][keal] | Lean 4 | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | None built in |
+| [rocq-of-rust][rocq-of-rust] | Rocq | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | None built in |
 
 The laws of this table are those of a trait.
 
@@ -36,6 +37,7 @@ The proposed Verus fork would preserve trait specifications before erasure and p
 in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Verus's
 [assumptions about unverified implementations][verus-external].
 
+[djinn]: https://github.com/djinn-lang/djinn
 [creusot]: https://guide.creusot.rs/logic_functions/lemma_law.html
 [verus]: https://verus-lang.github.io/verus/guide/traits.html
 [verus-external]: https://verus-lang.github.io/verus/guide/external_trait_specifications.html

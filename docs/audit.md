@@ -11,8 +11,15 @@ cargo lawful audit -p my-crate -o audit.md       # write Markdown to a file
 cargo lawful audit -p my-crate --format json     # machine-readable JSON (or --json)
 cargo lawful audit -p my-crate --format pdf -o audit.pdf   # a PDF, typeset with Typst
 cargo lawful audit --law my_law                  # report one law
+cargo lawful audit -p my-crate --spec            # verify [[package.<name>.spec]] functional specs
 cargo lawful audit -p my-crate --reverse         # the public functions that reach what the laws cover
 ```
+
+With `--spec`, `cargo lawful audit` verifies each opt-in `[[package.<name>.spec]]` entry in
+`lawful.toml` (deriving `module` as `<Lib>.Specs` and `domain` / `run` / `allows` from the law's
+direct calls), checks the five specification properties (non-vacuity, domain coverage, existence,
+unambiguity, conformance) and non-circularity in Lean (`LawfulCheck.Spec`), and notes the result
+in the audit report.
 
 The PDF needs [Typst](https://github.com/typst/typst) on `PATH`; its template is `audit/report.typ`,
 which reads the JSON report. In the lists of what a law reaches, a function is named by its name, a

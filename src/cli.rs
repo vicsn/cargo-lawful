@@ -132,6 +132,8 @@ pub enum Commands {
         reverse: bool,
         #[arg(long = "only", default_value = "", value_name = "PREFIX")]
         only: String,
+        #[arg(long = "spec")]
+        spec: bool,
     },
     /// Tell which options that assume something the extraction does without
     Reduce {
@@ -471,7 +473,11 @@ pub fn run_cli(argv: Vec<String>) -> Result<()> {
             output,
             reverse,
             only,
+            spec,
         } => {
+            if reverse && spec {
+                return Err(LawfulError::msg("--reverse cannot be combined with --spec"));
+            }
             let cfg = ws.config(&common, false)?;
             let artifacts = ws.artifacts(&common)?;
             ws.with_lock(true, || {
@@ -491,6 +497,7 @@ pub fn run_cli(argv: Vec<String>) -> Result<()> {
                     output,
                     reverse,
                     only,
+                    spec,
                 };
                 audit(&ws.root, &ws.out, &cfg, &ws.metadata, &result, &opts)
             })?;

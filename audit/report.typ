@@ -63,6 +63,7 @@
 #let meta = data.metadata
 #listing((
   field("Proofs", if meta.proved { badge("proved", green, green-tint) } else { badge("extracted only", red, red-tint) }),
+  if meta.at("spec_checked", default: false) { field("Functional specs", badge("checked (--spec)", green, green-tint)) },
   if meta.git_rev != none { field("Workspace revision", code(meta.git_rev)) },
   field("cargo lawful", code(meta.cargo_lawful_version)),
   field("Charon / Aeneas", code(meta.release)),
@@ -113,6 +114,7 @@
       card((
         [#text(size: 9pt, fill: ink, weight: "bold", law.name) #h(6pt) #location(law)],
         if law.link_to_production != "" { field("Link to production", marked(law.link_to_production)) },
+        if law.at("spec", default: none) != none { field("Functional spec", code(law.spec.unambiguity + " (" + str(law.spec.proved_count) + "/5 checks proved)")) },
         ..law.assumed_traits.map(t => field("Assumed trait", code(t.trait + "::" + t.trait_law))),
         ..law.lawful_code.pairs().map(((role, files)) => files.map(f => field("Lawful: " + role, [#code(f.file) #linebreak() #items(f.functions)]))).flatten(),
         ..law.model_crates.map(m => m.files.map(f => field("Model of " + m.crate, [#code(f.file) #linebreak() #items(f.functions)]))).flatten(),

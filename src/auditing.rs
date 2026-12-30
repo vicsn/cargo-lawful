@@ -3,11 +3,15 @@
 use crate::audit::{report, reverse as audit_reverse};
 use crate::config::{CONFIG, Config, VERSION, bundle_dir, package_cfg, packages};
 use crate::error::{LawfulError, Result};
-use crate::lean::{extraction_project, lean_name, lean_report, model_file};
+use crate::lean::{extraction_project, lean_name, lean_report, model_file, project};
 use crate::models::{describe_models, locked_versions, models_root};
 use crate::rustdoc::{public_docs, reached_libs};
+use crate::specs::{
+    evaluate_spec_results, generate_lean_check_file, parse_lean_check_output, resolve_spec,
+};
 use crate::store::save;
-use crate::term::run;
+use crate::term::{attempt, run, show_failure, status, status_color};
+use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -32,6 +36,7 @@ pub struct AuditOptions {
     pub output: Option<PathBuf>,
     pub reverse: bool,
     pub only: String,
+    pub spec: bool,
 }
 
 /// The rows of what the checker prints, as text: all of them, or those of one law. The files
@@ -456,6 +461,81 @@ pub fn audit(
         return reverse(root, &dest, metadata, &entries, &of_laws, &opts.only);
     }
 
+    let mut spec_errors: Vec<String> = Vec::new();
+    if opts.spec {
+        let proof_lean = project(root, out, cfg, &entries)?;
+        let sorry_or_err = Regex::new(r"(?m)declaration uses .sorry|^error:").unwrap();
+        for entry in &entries {
+            let cargo_name = entry["cargo"].as_str().unwrap_or("");
+            let Some(pkg_tbl) = cfg.package.get(cargo_name) else {
+                continue;
+            };
+            if pkg_tbl.spec.is_empty() {
+                continue;
+            }
+            let lib = entry["lib"].as_str().unwrap_or("");
+            let pkg_name = entry["package"].as_str().unwrap_or("");
+            let traces_for_pkg = of_laws.get(pkg_name).map(Vec::as_slice).unwrap_or(&[]);
+            let mut resolved_specs = Vec::with_capacity(pkg_tbl.spec.len());
+            for sp in &pkg_tbl.spec {
+                resolved_specs.push(resolve_spec(sp, lib, traces_for_pkg)?);
+            }
+
+            let mut build_args: Vec<String> =
+                vec!["lake".into(), "build".into(), "LawfulCheck.Spec".into()];
+            let mut seen_mods = BTreeSet::new();
+            for sp in &resolved_specs {
+                if seen_mods.insert(sp.module.clone()) {
+                    build_args.push(sp.module.clone());
+                }
+            }
+            let (bcode, bout) = attempt(&proof_lean, &build_args, None, (0.0, 1.0), &[])?;
+            if bcode != 0 {
+                show_failure(&bout);
+                return Err(LawfulError::msg(format!(
+                    "building spec proofs failed for {pkg_name}"
+                )));
+            }
+
+            let driver_name = format!("SpecCheck_{lib}.lean");
+            let driver = proof_lean.join(&driver_name);
+            fs::write(&driver, generate_lean_check_file(lib, &resolved_specs))?;
+            let lean_args = vec!["lake".into(), "lean".into(), driver_name];
+            let res = attempt(&proof_lean, &lean_args, None, (0.0, 1.0), &[]);
+            let _ = fs::remove_file(&driver);
+            let (lcode, lout) = res?;
+            if lcode != 0 || sorry_or_err.is_match(&lout) {
+                show_failure(&lout);
+                return Err(LawfulError::msg(format!(
+                    "spec obligation check failed for {pkg_name}"
+                )));
+            }
+
+            let (checks, deps) = parse_lean_check_output(&lout);
+            let (summaries, errs) = evaluate_spec_results(&resolved_specs, &checks, &deps);
+            for err in &errs {
+                status_color("SpecFailed", err, "1;31");
+            }
+            for s in &summaries {
+                if s.get("verified").and_then(|v| v.as_bool()) == Some(true) {
+                    let sid = s.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let mode = s.get("unambiguity").and_then(|v| v.as_str()).unwrap_or("");
+                    let cnt = s.get("proved_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                    status("SpecProved", &format!("{sid} ({mode} spec, {cnt}/5 checks proved)"));
+                }
+            }
+            if let Some(pkg_obj) = by_cargo.get_mut(cargo_name).and_then(|v| v.as_object_mut()) {
+                let arr = pkg_obj
+                    .entry("specs")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if let Some(a) = arr.as_array_mut() {
+                    a.extend(summaries);
+                }
+            }
+            spec_errors.extend(errs);
+        }
+    }
+
     // The public documentation says how each law is linked to production.
     let mut rustdoc: Vec<String> = Vec::new();
     let any_laws = entries.iter().any(|e| {
@@ -486,6 +566,7 @@ pub fn audit(
         "cargo_lawful_version": VERSION,
         "release": cfg.release,
         "proved": result.get("proved").and_then(|v| v.as_bool()).unwrap_or(false),
+        "spec_checked": opts.spec,
         "lean_models": read_lean_models(root),
         "lint_diff_baseline": cfg.lint.diff.as_ref().map(|d| d.baseline.as_str()),
         "models": model_sources(root, cfg)?,
@@ -523,5 +604,12 @@ pub fn audit(
         fmt,
         opts.output.as_deref(),
         links_path.as_deref(),
-    )
+    )?;
+    if !spec_errors.is_empty() {
+        return Err(LawfulError::msg(format!(
+            "functional spec check failed: {}",
+            spec_errors.join("; ")
+        )));
+    }
+    Ok(())
 }

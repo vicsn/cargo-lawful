@@ -11,6 +11,8 @@ import LawfulCheck.Prelude
 import LawfulCheck.Result
 import LawfulCheck.Roster
 import LawfulCheck.Slice
+import LawfulCheck.Spec
+import LawfulCheck.SpecTest
 
 /-! # The checker that `cargo lawful` builds every proof with
 

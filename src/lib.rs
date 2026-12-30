@@ -19,6 +19,7 @@ pub mod proofs;
 pub mod reducing;
 pub mod rustdoc;
 pub mod scaffold;
+pub mod specs;
 pub mod steps;
 pub mod store;
 pub mod term;

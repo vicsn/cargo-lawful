@@ -1394,6 +1394,26 @@ pub fn analyze(manifest: &Value, links_path: Option<&Path>) -> Result<Value> {
             }
             laws.extend(analyze_entry(entry, &ctx, &mut checklist));
         }
+        let specs = pkg
+            .get("specs")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut spec_by_law: HashMap<String, Value> = HashMap::new();
+        for sp in &specs {
+            if let Some(law_name) = sp.get("law").and_then(|v| v.as_str()) {
+                let short = law_name.rsplit("::").next().unwrap_or(law_name);
+                spec_by_law.insert(short.to_string(), sp.clone());
+            }
+        }
+        for law in &mut laws {
+            if let Some(name) = law.get("name").and_then(|v| v.as_str())
+                && let Some(sp) = spec_by_law.get(name)
+                && let Some(obj) = law.as_object_mut()
+            {
+                obj.insert("spec".into(), sp.clone());
+            }
+        }
         let mut summary = checklist.summary(&model_sources);
         summary.insert(
             "laws_count".into(),
@@ -1404,6 +1424,7 @@ pub fn analyze(manifest: &Value, links_path: Option<&Path>) -> Result<Value> {
             "crate": pkg.get("crate").cloned().unwrap_or(Value::Null),
             "entries": entry_names,
             "summary": summary,
+            "specs": specs,
             "laws": laws,
         }));
     }
@@ -1413,6 +1434,7 @@ pub fn analyze(manifest: &Value, links_path: Option<&Path>) -> Result<Value> {
         "metadata": {
             "git_rev": manifest.get("git_rev").cloned().unwrap_or(Value::Null),
             "proved": manifest.get("proved").and_then(|v| v.as_bool()).unwrap_or(false),
+            "spec_checked": manifest.get("spec_checked").and_then(|v| v.as_bool()).unwrap_or(false),
             "cargo_lawful_version": manifest.get("cargo_lawful_version").cloned().unwrap_or(Value::Null),
             "release": manifest.get("release").cloned().unwrap_or(Value::Null),
             "lean_models": manifest.get("lean_models").cloned().unwrap_or(Value::Null),
@@ -1453,6 +1475,23 @@ fn render_header(report: &Value) -> Vec<String> {
             if proved { "yes" } else { "no (extracted only)" }
         ),
     ];
+    if meta.get("spec_checked").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let all_specs: Vec<&Value> = report["packages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p.get("specs").and_then(|v| v.as_array()))
+            .flatten()
+            .collect();
+        let verified = all_specs
+            .iter()
+            .filter(|s| s.get("verified").and_then(|v| v.as_bool()) == Some(true))
+            .count();
+        out.push(format!(
+            "- **Functional specifications (`--spec`):** checked ({verified}/{} verified)",
+            all_specs.len()
+        ));
+    }
     if let Some(rev) = meta.get("git_rev").and_then(|v| v.as_str())
         && !rev.is_empty()
     {
@@ -1501,11 +1540,20 @@ fn render_header(report: &Value) -> Vec<String> {
 }
 
 fn render_table(laws: &[Value]) -> Vec<String> {
-    let mut out = vec![
-        "| Law | Link to production | Model crates | `-abstract-externals` | Opaque types |"
-            .to_string(),
-        "| --- | --- | --- | ---: | ---: |".to_string(),
-    ];
+    let has_specs = laws.iter().any(|l| l.get("spec").is_some_and(|v| !v.is_null()));
+    let mut out = if has_specs {
+        vec![
+            "| Law | Link to production | Functional spec | Model crates | `-abstract-externals` | Opaque types |"
+                .to_string(),
+            "| --- | --- | --- | --- | ---: | ---: |".to_string(),
+        ]
+    } else {
+        vec![
+            "| Law | Link to production | Model crates | `-abstract-externals` | Opaque types |"
+                .to_string(),
+            "| --- | --- | --- | ---: | ---: |".to_string(),
+        ]
+    };
     for law in laws {
         let name = law.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let kind = law.get("kind").and_then(|v| v.as_str()).unwrap_or("");
@@ -1541,9 +1589,24 @@ fn render_table(laws: &[Value]) -> Vec<String> {
             .and_then(|v| v.as_array())
             .map(|a| a.len())
             .unwrap_or(0);
-        out.push(format!(
-            "| {label} | {link_str} | {mc_str} | {ext_len} | {opq_len} |"
-        ));
+        if has_specs {
+            let sp_cell = law
+                .get("spec")
+                .filter(|v| !v.is_null())
+                .map(|sp| {
+                    let mode = sp.get("unambiguity").and_then(|v| v.as_str()).unwrap_or("");
+                    let cnt = sp.get("proved_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                    format!("{mode} ({cnt}/5)")
+                })
+                .unwrap_or_else(|| "—".to_string());
+            out.push(format!(
+                "| {label} | {link_str} | {sp_cell} | {mc_str} | {ext_len} | {opq_len} |"
+            ));
+        } else {
+            out.push(format!(
+                "| {label} | {link_str} | {mc_str} | {ext_len} | {opq_len} |"
+            ));
+        }
     }
     out.push(String::new());
     out
@@ -1673,6 +1736,37 @@ fn render_law(law: &Value) -> Vec<String> {
         && !link_str.is_empty()
     {
         out.push(format!("- **Link to production:** {link_str}"));
+    }
+
+    if let Some(sp) = law.get("spec").filter(|v| !v.is_null()) {
+        let mode = sp.get("unambiguity").and_then(|v| v.as_str()).unwrap_or("");
+        let cnt = sp.get("proved_count").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cks = sp.get("checks").and_then(|v| v.as_object());
+        let detail = [
+            "non_vacuity",
+            "domain_coverage",
+            "existence",
+            "unambiguity",
+            "conformance",
+        ]
+        .iter()
+        .map(|k| {
+            let v = cks
+                .and_then(|m| m.get(*k))
+                .and_then(|v| v.as_str())
+                .unwrap_or("missing");
+            format!("{k}={v}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+        let circ = sp
+            .get("circular")
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| !a.is_empty());
+        out.push(format!(
+            "- **Functional specification:** {mode} ({cnt}/5 proved: {detail}; circular: {})",
+            if circ { "yes" } else { "no" }
+        ));
     }
 
     if let Some(ats) = law.get("assumed_traits").and_then(|v| v.as_array())

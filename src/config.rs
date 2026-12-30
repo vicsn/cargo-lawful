@@ -117,6 +117,8 @@ pub struct PackageTable {
     pub silence_tracing: bool,
     #[serde(default)]
     pub part: BTreeMap<String, PartTable>,
+    #[serde(default)]
+    pub spec: Vec<crate::specs::SpecConfig>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -515,11 +517,11 @@ pub fn config(root: &Path, missing_ok: bool) -> Result<Config> {
             let allowed: HashSet<&str> = PACKAGE_KEYS
                 .iter()
                 .copied()
-                .chain(["part", SILENCE])
+                .chain(["part", "spec", SILENCE])
                 .collect();
             if table.keys().any(|k| !allowed.contains(k.as_str())) {
                 return Err(LawfulError::msg(format!(
-                    "{CONFIG}: [package.{name}] may set only {:?}, and [package.<name>.part.<part>]",
+                    "{CONFIG}: [package.{name}] may set only {:?}, [package.<name>.part.<part>], and [[package.<name>.spec]]",
                     ["aeneas", "charon", "features", SILENCE]
                 )));
             }
@@ -579,6 +581,10 @@ pub fn config(root: &Path, missing_ok: bool) -> Result<Config> {
                     parts_map.insert(part_name.clone(), pt);
                 }
             }
+            let spec = match table.get("spec") {
+                None => Vec::new(),
+                Some(v) => crate::specs::parse_package_specs(name, v)?,
+            };
             let pt = PackageTable {
                 charon: get_str_list(table, "charon"),
                 aeneas: get_str_list(table, "aeneas"),
@@ -589,6 +595,7 @@ pub fn config(root: &Path, missing_ok: bool) -> Result<Config> {
                 },
                 silence_tracing,
                 part: parts_map,
+                spec,
             };
             check_option_list(&pt.charon, &pt.aeneas)?;
             packages_map.insert(name.clone(), pt);
