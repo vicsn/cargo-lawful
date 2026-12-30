@@ -51,10 +51,15 @@ them again and again while it closes more, and after each writes
 function it calls first, `f xs ⦃ r => k r = ok true ⦄` with the precondition as a hypothesis,
 which `step*` uses in the proofs of the other contracts and of the trait laws.
 
-A precondition may be computed by a call, as in `if !is_valid(x) { return true; }`: the spec
-then assumes `is_valid x ⦃ v => v = true ⦄` and is of the first call after it. A contract that
-needs a value computed by another call takes it as a parameter, with a precondition that
-relates the two.
+Multiple preconditions may be chained (`if !p1 { return true; } if !p2 { return true; }`),
+and any precondition may be computed by a call, as in `if !is_valid(x) { return true; }`: the
+spec then assumes `is_valid x ⦃ v => v = true ⦄`. Pre-call `Clone::clone` snapshots (for
+`old`-state postconditions) and setup calls before a target call matching the `contract_<target>`
+name are peeled into `m = ok v` hypotheses so `@[step]` attaches directly to the target method.
+For `Lawful*` trait method contracts, `impl_contract_spec% inst contract_method` emits the
+step spec for an implementation, and `LawfulSpec.Conformance.step` / `LawfulSpec.Refines`
+bridge `audit --spec` functional contracts into modular `@[step]` specs and behavioral
+refinement proofs.
 
 ## Loops
 

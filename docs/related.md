@@ -7,7 +7,7 @@ the documentation does not establish support. The experimental row shows design 
 
 | Tool | Backend | Method specs | Custom laws | Native laws | Law checks | Impl discovery | Program extraction | Coverage support |
 | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: | --- |
-| **cargo-lawful** | Lean 4 | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ | Audit report (production links, trusted share) + opt-in `audit --spec` (5-check Lean spec verification) |
+| **cargo-lawful** | Lean 4 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | Audit report (production links, trusted share) + opt-in `audit --spec` (5-check Lean spec verification) |
 | [Djinn][djinn] | SMT (Z3) / Lean | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | Specification-completeness checks (vacuity, domain coverage, existence, unambiguity) |
 | [Creusot][creusot] | Why3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | None built in |
 | [Verus][verus] | Z3 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | Spec/exec separation; no built-in spec completeness |
@@ -24,6 +24,10 @@ the documentation does not establish support. The experimental row shows design 
 The laws of this table are those of a trait.
 
 - **Method specs** express preconditions, postconditions or refinements on Rust methods.
+  cargo-lawful states them without new syntax via naming-convention `contract_*` functions
+  (supporting chained preconditions, pre-call `clone`/setup snapshots, and modular `@[step]`
+  specs), `Lawful*` trait method contracts (`impl_contract_spec%`), behavioral refinement
+  (`LawfulSpec.Refines`), and optional 5-check completeness (`audit --spec`).
 - **Custom laws** let authors state a property across calls that each implementation
   must prove, such as [toggling twice restores the original value](../tests/aeneas/parent/src/lib.rs).
 - **Native laws** let Rust tests run the same law as a predicate.

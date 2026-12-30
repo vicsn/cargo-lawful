@@ -1383,6 +1383,7 @@ pub fn analyze(manifest: &Value, links_path: Option<&Path>) -> Result<Value> {
         let mut checklist = Checklist::default();
         let mut laws = Vec::new();
         let mut entry_names = Vec::new();
+        let mut contracts: BTreeSet<String> = BTreeSet::new();
         for entry in pkg
             .get("entries")
             .and_then(|v| v.as_array())
@@ -1392,8 +1393,18 @@ pub fn analyze(manifest: &Value, links_path: Option<&Path>) -> Result<Value> {
             if let Some(en) = entry.get("entry").and_then(|v| v.as_str()) {
                 entry_names.push(en.to_string());
             }
+            for c in entry
+                .get("contracts")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+            {
+                contracts.insert(c.to_string());
+            }
             laws.extend(analyze_entry(entry, &ctx, &mut checklist));
         }
+        let contracts_list: Vec<String> = contracts.into_iter().collect();
         let specs = pkg
             .get("specs")
             .and_then(|v| v.as_array())
@@ -1423,6 +1434,7 @@ pub fn analyze(manifest: &Value, links_path: Option<&Path>) -> Result<Value> {
             "package": pkg.get("package").cloned().unwrap_or(Value::Null),
             "crate": pkg.get("crate").cloned().unwrap_or(Value::Null),
             "entries": entry_names,
+            "contracts": contracts_list,
             "summary": summary,
             "specs": specs,
             "laws": laws,
@@ -1894,6 +1906,17 @@ pub fn render_markdown(report: &Value) -> String {
         }
         out.extend(render_table(laws));
         out.extend(render_tiers(&pkg["summary"]));
+        let pkg_contracts: Vec<String> = pkg
+            .get("contracts")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        if !pkg_contracts.is_empty() {
+            out.push(format!("**Method contracts:** {}.", code(&pkg_contracts)));
+            out.push(String::new());
+        }
         out.push("### What Each Law Reaches".to_string());
         out.push(String::new());
         out.extend(render_shared(&pkg["summary"]));

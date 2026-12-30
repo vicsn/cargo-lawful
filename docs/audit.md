@@ -15,9 +15,10 @@ cargo lawful audit -p my-crate --spec            # verify [[package.<name>.spec]
 cargo lawful audit -p my-crate --reverse         # the public functions that reach what the laws cover
 ```
 
-With `--spec`, `cargo lawful audit` verifies each opt-in `[[package.<name>.spec]]` entry in
-`lawful.toml` (deriving `module` as `<Lib>.Specs` and `domain` / `run` / `allows` from the law's
-direct calls), checks the five specification properties (non-vacuity, domain coverage, existence,
+The report also lists each crate's proved `contract_*` method contracts. With `--spec`,
+`cargo lawful audit` verifies each opt-in `[[package.<name>.spec]]` entry in `lawful.toml`
+(deriving `module` as `<Lib>.Specs` and `domain` / `run` / `allows` from the law's direct
+calls), checks the five specification properties (non-vacuity, domain coverage, existence,
 unambiguity, conformance) and non-circularity in Lean (`LawfulCheck.Spec`), and notes the result
 in the audit report.
 

@@ -158,6 +158,7 @@ pub fn entry_record(out: &Path, cfg: &Config, entry: &Value, traces: Vec<Value>)
         "aeneas": options.aeneas,
         "silence_tracing": options.silence,
         "llbc": if llbc.is_file() { Some(llbc.to_string_lossy().into_owned()) } else { None },
+        "contracts": entry.get("contracts").cloned().unwrap_or_else(|| json!([])),
         "traces": traces,
     })
 }
@@ -398,7 +399,11 @@ pub fn audit(
                 .get("impls")
                 .and_then(|v| v.as_array())
                 .is_some_and(|a| !a.is_empty());
-            has_laws || (has_impls && !opts.reverse)
+            let has_contracts = e
+                .get("contracts")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty());
+            has_laws || ((has_impls || has_contracts) && !opts.reverse)
         })
         .cloned()
         .collect();

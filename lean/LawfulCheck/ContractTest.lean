@@ -72,7 +72,100 @@ theorem contract_guarded.holds : law% contract_guarded := by
 example : contract_spec% contract_guarded =
     ∀ s, is_on s ⦃ v => v = true ⦄ → toggle s ⦃ t => (ok (!t.on) : Result Bool) = ok true ⦄ := rfl
 
-/-- info: checked the contracts [ContractTest.contract_guarded, ContractTest.contract_on, ContractTest.contract_toggle] -/
+/-- Chained pure preconditions: `if !s.on { return true; } if !extra { return true; } ...` -/
+def contract_chained_pure (s : Switch) (extra : Bool) : Result Bool :=
+  if ¬ (s.on = true) then ok true else
+    if ¬ (extra = true) then ok true else do
+      let t ← toggle s
+      ok (!t.on)
+
+theorem contract_chained_pure.holds : law% contract_chained_pure := by
+  intro s extra
+  unfold contract_chained_pure toggle
+  lawful_auto
+
+@[step] theorem contract_chained_pure.spec : contract_spec% contract_chained_pure := by
+  contract_spec_of contract_chained_pure.holds
+
+example : contract_spec% contract_chained_pure =
+    ∀ s extra, s.on = true → extra = true →
+      toggle s ⦃ t => (ok (!t.on) : Result Bool) = ok true ⦄ := rfl
+
+/-- Clone snapshot before target call (`old` state pattern). -/
+def Switch.clone (s : Switch) : Result Switch := ok s
+
+def contract_clone_snapshot (s : Switch) : Result Bool := do
+  let before ← Switch.clone s
+  let t ← toggle s
+  ok (t.on != before.on)
+
+theorem contract_clone_snapshot.holds : law% contract_clone_snapshot := by
+  intro s
+  unfold contract_clone_snapshot Switch.clone toggle
+  lawful_auto
+
+@[step] theorem contract_clone_snapshot.spec : contract_spec% contract_clone_snapshot := by
+  contract_spec_of contract_clone_snapshot.holds
+
+example : contract_spec% contract_clone_snapshot =
+    ∀ s before, Switch.clone s = ok before →
+      toggle s ⦃ t => (ok (t.on != before.on) : Result Bool) = ok true ⦄ := rfl
+
+/-- Setup call before a target-name-matched call (`contract_toggle_after_setup` -> matches `toggle`). -/
+def make_switch (on : Bool) : Result Switch := ok { on := on }
+
+def contract_setup_toggle (on : Bool) : Result Bool := do
+  let s ← make_switch on
+  let t ← toggle s
+  ok (t.on != s.on)
+
+theorem contract_setup_toggle.holds : law% contract_setup_toggle := by
+  intro on
+  unfold contract_setup_toggle make_switch toggle
+  lawful_auto
+
+theorem contract_setup_toggle.spec : contract_spec% contract_setup_toggle := by
+  contract_spec_of contract_setup_toggle.holds
+
+example : contract_spec% contract_setup_toggle =
+    ∀ on s, make_switch on = ok s →
+      toggle s ⦃ t => (ok (t.on != s.on) : Result Bool) = ok true ⦄ := rfl
+
+/-- Trait method contract via `impl_contract_spec%`. -/
+structure LawfulSwitch (Self : Type) where
+  flip : Self → Result Self
+  is_on : Self → Result Bool
+  contract_flip : Self → Result Bool
+
+def LawfulSwitch.contract_flip.default {Self : Type} (self : LawfulSwitch Self) (s : Self) :
+    Result Bool := do
+  let t ← self.flip s
+  let b1 ← self.is_on s
+  let b2 ← self.is_on t
+  ok (b2 != b1)
+
+def switchInst : LawfulSwitch Switch where
+  flip := toggle
+  is_on := is_on
+  contract_flip := LawfulSwitch.contract_flip.default
+    { flip := toggle, is_on := is_on, contract_flip := fun _ => ok true }
+
+theorem switchInst.contract_flip.holds : lawful% switchInst contract_flip := by
+  intro s
+  unfold LawfulSwitch.contract_flip.default switchInst toggle is_on
+  lawful_auto
+
+theorem switchInst.contract_flip.spec : impl_contract_spec% switchInst contract_flip := by
+  contract_spec_of switchInst.contract_flip.holds
+
+/--
+info: checked the contracts [ContractTest.contract_chained_pure,
+ ContractTest.contract_clone_snapshot,
+ ContractTest.contract_guarded,
+ ContractTest.contract_on,
+ ContractTest.contract_setup_toggle,
+ ContractTest.contract_toggle]
+-/
 #guard_msgs in
 #check_contracts ContractTest
 

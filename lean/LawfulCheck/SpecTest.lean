@@ -55,6 +55,42 @@ end ExactId
 #check_spec "exact_id.unambiguous" ExactId.unambiguous : Unambiguous ExactId.domain [(ExactId.domain, ExactId.allows)] Eq
 #check_spec "exact_id.conformance" ExactId.conformance : Conformance ExactId.domain ExactId.prodId [(ExactId.domain, ExactId.allows)]
 
+/-! ### Conformance.step and Refines behavioral subtyping -/
+namespace ExactId
+open Aeneas Aeneas.Std in
+@[step] theorem prodId_step (x : Int) (hx : EvalTrue (domain x)) :
+    prodId x ⦃ y => True ∧ ClausesAllow [(domain, allows)] x y ⦄ :=
+  conformance.step x hx
+
+/-- A weaker super-spec (restricted to `x ≥ 1`, postcondition `y ≥ 0`) refined by `ExactId`. -/
+def superDomain (x : Int) : Result Bool := Result.ok (x ≥ 1)
+def superAllows (_x y : Int) : Result Bool := Result.ok (y ≥ 0)
+
+theorem refines_super :
+    Refines superDomain [(superDomain, superAllows)] domain [(domain, allows)] := by
+  constructor
+  · intro x hx
+    simp [EvalTrue, superDomain, domain] at hx ⊢
+    omega
+  · intro x y hx ha c hc hg
+    simp only [List.mem_singleton] at hc
+    subst hc
+    have hdx : EvalTrue (domain x) := by
+      simp [EvalTrue, superDomain, domain] at hx ⊢
+      omega
+    have hsub := ha (domain, allows) (by simp) hdx
+    simp [EvalTrue, allows] at hsub
+    simp [EvalTrue, superDomain, superAllows] at hx ⊢
+    omega
+
+theorem super_conformance :
+    Conformance superDomain prodId [(superDomain, superAllows)] :=
+  refines_super.conformance conformance
+end ExactId
+
+#check_spec "exact_id.super_conformance" ExactId.super_conformance :
+  Conformance ExactId.superDomain ExactId.prodId [(ExactId.superDomain, ExactId.superAllows)]
+
 /-! ## 2. Sorted, length-preserving output vs adding multiplicities -/
 
 namespace SortSpec

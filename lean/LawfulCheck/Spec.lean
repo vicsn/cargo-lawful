@@ -169,6 +169,53 @@ def EnvDependent {E : Type w} {I : Type u} {O : Type v}
 
 /-! ## Reusable discharge lemmas -/
 
+open Aeneas Aeneas.Std in
+/-- Any verified `Conformance` proof yields an Aeneas WP step spec for modular call-site
+reasoning (`@[step] theorem my_run.spec := conformance.step`). -/
+theorem Conformance.step {I : Type u} {O : Type v}
+    {D : I → Result Bool} {run : I → Result O}
+    {clauses : List (Clause I O)} {valid : O → Prop}
+    (h : Conformance D run clauses valid) (x : I) (hx : EvalTrue (D x)) :
+    run x ⦃ y => valid y ∧ ClausesAllow clauses x y ⦄ := by
+  obtain ⟨y, hrun, hv, ha⟩ := h x hx
+  simp [hrun, hv, ha]
+
+/-- Behavioral refinement (subtyping): `(D_sub, clauses_sub)` refines `(D_super, clauses_super)`
+when its domain is at least as wide (contravariant preconditions) and its allowed outcomes are
+at least as strong on `D_super` (covariant postconditions). -/
+def Refines {I : Type u} {O : Type v}
+    (D_super : I → Result Bool) (clauses_super : List (Clause I O))
+    (D_sub : I → Result Bool) (clauses_sub : List (Clause I O)) : Prop :=
+  (∀ x, EvalTrue (D_super x) → EvalTrue (D_sub x)) ∧
+  (∀ x y, EvalTrue (D_super x) → ClausesAllow clauses_sub x y → ClausesAllow clauses_super x y)
+
+/-- Refinement is reflexive. -/
+theorem Refines.refl {I : Type u} {O : Type v}
+    (D : I → Result Bool) (clauses : List (Clause I O)) :
+    Refines D clauses D clauses :=
+  ⟨fun _ h => h, fun _ _ _ h => h⟩
+
+/-- Refinement is transitive. -/
+theorem Refines.trans {I : Type u} {O : Type v}
+    {D₁ D₂ D₃ : I → Result Bool} {c₁ c₂ c₃ : List (Clause I O)}
+    (h₁₂ : Refines D₁ c₁ D₂ c₂) (h₂₃ : Refines D₂ c₂ D₃ c₃) :
+    Refines D₁ c₁ D₃ c₃ :=
+  ⟨fun x hx => h₂₃.1 x (h₁₂.1 x hx),
+   fun x y hx hy => h₁₂.2 x y hx (h₂₃.2 x y (h₁₂.1 x hx) hy)⟩
+
+/-- Soundness of behavioral refinement: if a sub-spec refines a super-spec and `run` conforms
+to the sub-spec, then `run` automatically conforms to the super-spec. -/
+theorem Refines.conformance {I : Type u} {O : Type v}
+    {D_super D_sub : I → Result Bool}
+    {clauses_super clauses_sub : List (Clause I O)}
+    {run : I → Result O} {valid : O → Prop}
+    (href : Refines D_super clauses_super D_sub clauses_sub)
+    (hsub : Conformance D_sub run clauses_sub valid) :
+    Conformance D_super run clauses_super valid := by
+  intro x hx
+  obtain ⟨y, hrun, hv, ha⟩ := hsub x (href.1 x hx)
+  exact ⟨y, hrun, hv, href.2 x y hx ha⟩
+
 /-- A verified terminating production execution and conformance supplies an existence witness. -/
 theorem existence_of_conformance {I : Type u} {O : Type v}
     {D : I → Result Bool} {run : I → Result O}
