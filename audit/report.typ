@@ -101,7 +101,6 @@
     #let card(rows) = block(width: 100%, fill: panel, stroke: 0.8pt + border, radius: 4pt, inset: 8pt, above: 8pt, breakable: true, listing(rows))
     // What holds for every law, whatever it reaches, comes first and once.
     #let shared = (
-      ..s.verified_drops.map(d => field("Verified drop", [#code(d.type) #label("(" + d.entry + ")")])),
       ..s.lazy_globals.map(g => field("Lazy static", code(g))),
       ..s.package_assumptions.map(a => field("Option", [#code(a.option) #label("(" + a.entry + ", about " + tiers.at(a.tier) + ")") #linebreak() #a.assumption])),
     )
@@ -117,6 +116,7 @@
         ..law.assumed_traits.map(t => field("Assumed trait", code(t.trait + "::" + t.trait_law))),
         ..law.lawful_code.pairs().map(((role, files)) => files.map(f => field("Lawful: " + role, [#code(f.file) #linebreak() #items(f.functions)]))).flatten(),
         ..law.model_crates.map(m => m.files.map(f => field("Model of " + m.crate, [#code(f.file) #linebreak() #items(f.functions)]))).flatten(),
+        ..law.cfg_lawful_changes.map(f => field("cfg(lawful) prod", [#code(f.file) #linebreak() #f.items.map(i => [#code(i.cfg + " " + i.item) #label("(" + str(i.lo) + "-" + str(i.hi) + ")")]).join(", ")])),
         ..comments.map(((tier, c)) => field("Abstracted", [#law.abstract_externals.filter(e => e.comment == c and e.tier == tier).map(e => code(if e.pattern != none { e.pattern } else { e.field })).join(", ") #label("(about " + tiers.at(tier) + ")")#if c != none [ #linebreak() #c]])),
         ..law.opaque_types.map(t => field("Opaque type", [#code(if t.rust != none { t.rust } else { t.lean }) #label("[" + t.source + ", " + tiers.at(t.tier) + "]")])),
       ).filter(x => x != none))

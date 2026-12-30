@@ -30,14 +30,16 @@ under `target/lawful/audit`, where `cargo lawful impact` reads them.
   * the `lawful/` files and functions, grouped by role (`statement`, `attacker`, `model`,
     `harness`, `extract`, `other`);
   * the functions of third-party crate models, by crate and file;
+  * any production `cfg(lawful)` / `cfg(not(lawful))` items in reached production files
+    (excluding `mod lawful` and `use ...lawful...` wiring), so trusted in-place models are
+    visible to auditors;
   * the Aeneas `-abstract-externals` that it references, matched back to `lawful.toml` and its
     `# Assumption` comments;
   * the `--opaque` types that it reaches (assumed to have pure, non-panicking drops), tagged as
     explicit (`lawful.toml`), auto-derived (`derived.json`), or external.
 
-  A first entry, **Every law**, holds what does not depend on the law, once: the types whose
-  `Drop` implementation `drops.py` verified (`-assume-pure-drop`), any `LazyLock` / `OnceLock`
-  statics in the extraction, and the package/part-level options of `lawful.toml`
+  A first entry, **Every law**, holds what does not depend on the law, once: any `LazyLock` /
+  `OnceLock` statics in the extraction, and the package/part-level options of `lawful.toml`
   (`silence-tracing = true`, `--inline`, `--inline-mut`, stdlib `--include`, and any
   unclassified options).
 
@@ -163,8 +165,8 @@ blocked. `--json` prints the report as data.
 `cargo lawful lint` checks the source, without an extraction or proofs. Name linters to run only those:
 
 * `lint layout` checks that every lawful module has the same file layout, that its `cfg` gates name
-  `lawful`, and that `lawful.toml` states what each package's `-abstract-externals` assume. The rules are at
-  the top of [`lint/layout.py`](../lint/layout.py). It needs no configuration.
+  `lawful`, and that `lawful.toml` states what each package's `-abstract-externals` assume. The rules are in
+  [`src/lint/layout.rs`](../src/lint/layout.rs). It needs no configuration.
 * `lint diff` checks that production code is that of a baseline commit, so that the lawful work does not
   change what ships. It ignores comments, formatting, and items that only `cfg(lawful)`, `cfg(test)`
   or an ignored feature compiles. `--report` prints every difference and succeeds. It runs when

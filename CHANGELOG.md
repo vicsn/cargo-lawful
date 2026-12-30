@@ -3,6 +3,14 @@
 What each version changed. lawful.toml names the version it is written for, so a workspace
 that moves to a new one reads the entries between the two.
 
+## 0.41.0
+
+- `cargo-lawful` is rewritten in Rust as a single binary (`cargo install --path .` or
+  `cargo build --release`), replacing the Python implementation and the standalone `lint/diff` crate.
+- Removed `drops.py` and automatic `Drop` verification (`verified_drops`). `-assume-pure-drop` and
+  `-ignore-drop-code` remain rejected; model types with `unsafe` or `Drop` destructors in safe
+  Rust via `[models]` or `#[cfg(lawful)]`.
+
 ## 0.40.0
 
 - `cargo lawful reduce` tells which options that assume something the extraction does without:

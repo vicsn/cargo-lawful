@@ -9,6 +9,14 @@ permissions:
   contents: read
 
 jobs:
+  cargo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+
   aeneas:
     runs-on: ubuntu-24.04
     timeout-minutes: 60

@@ -16,7 +16,7 @@ production, and Lean checks it. [What is trusted](docs/trust.md) says what that 
 ## Quick start
 
 ```sh
-git clone https://github.com/vicsn/cargo-lawful && export PATH="$PWD/cargo-lawful:$PATH"
+git clone https://github.com/vicsn/cargo-lawful && cargo install --path cargo-lawful
 sh cargo-lawful/install.sh <release>                # Charon, Aeneas, their toolchain and elan
 cd /path/to/workspace
 cargo lawful init --artifacts ../proofs             # writes lawful.toml, once
@@ -51,7 +51,7 @@ CamelCase; `extract` writes one for a package that has none. What cargo lawful d
 
 - [Commands](docs/commands.md): each command, and the two that serve a change, `impact` and `probe`.
 - [Configuration](docs/configuration.md): `lawful.toml`, the options and what each assumes, what cargo
-  lawful derives, drops, and the models of dependencies.
+  lawful derives, and the models of dependencies.
 - [What is trusted, and what is checked](docs/trust.md): the trusted base, and what the Lean checker
   requires of a proof.
 - [Writing the proofs](docs/proving.md): `lawful_auto`, contracts, loops, and a prompt for an agent.

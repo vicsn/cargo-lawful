@@ -7,7 +7,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.40.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.41.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",
@@ -83,8 +83,8 @@ Each ⚠️ is an assumption: say in a comment why it holds.
   the generic one, and assume that both do the same.
 * **⚠️ Without an option,** a static `LazyLock` is translated as its value: its initializer must be deterministic
   and have no other effect.
-* **Rejected.** cargo lawful derives `--exclude` and `--start-from`, and [verifies](#drops) what `-assume-pure-drop` and
-  `-ignore-drop-code` would assume, so `lawful.toml` can not set them.
+* **Rejected.** cargo lawful derives `--exclude` and `--start-from`, and rejects `-assume-pure-drop` and
+  `-ignore-drop-code` (see [Drops](#drops)), so `lawful.toml` can not set them.
 * **Others.** Every other option of Charon and Aeneas is passed on as it is. Take it for an assumption until you
   have audited it.
 
@@ -136,23 +136,11 @@ lawful derives them again.
 
 ### Drops
 
-Aeneas translates the drop of a value as nothing, which is right only if the destructor that runs has no
-effect that the proofs could miss. For each type of the extraction that implements `Drop`, cargo lawful
-translates the implementation again, with the bodies of everything that it calls and the
-[models](#models-of-dependencies), and verifies (`drops.py`) that it returns on every value and only
-writes the memory of the dropped value. `extract` reports the drops that it verified. Aeneas translates
-the calls of the others, or rejects them. A drop is not verified if it writes through a borrow, may
-panic, computes numbers that may overflow, or has a loop which does not take an element from the same
-slice iterator each time. Nor is it if it calls a method of a trait on a value of a generic parameter, as
-that of `Zeroizing<Z>` does. If it drops values of a generic parameter, the drop of every type that stands
-for the parameter must have no effect either, also where only the calls of generic functions tell this
-type.
-
-The model of `zeroize` in [aeneas-models](https://github.com/vicsn/aeneas-models) lets this work for
-the destructors that wipe secrets with this crate, whose own code uses volatile writes and assembly.
-
-The verification assumes that the `unsafe` code it interprets has no undefined behavior, and trusts its
-description of a few functions of the standard library (`PRIMITIVES` in `drops.py`).
+Aeneas translates the drop of a value as nothing, which is sound only if the destructor that runs has
+no observable effect. `-assume-pure-drop` and `-ignore-drop-code` remain rejected in `lawful.toml`.
+Types with `unsafe` or custom `Drop` destructors should be modeled in safe Rust via
+[`[models]`](#models-of-dependencies) (for dependencies, such as `zeroize` in
+[aeneas-models](https://github.com/vicsn/aeneas-models)) or `#[cfg(lawful)]` (for workspace types).
 
 ### Assumptions
 

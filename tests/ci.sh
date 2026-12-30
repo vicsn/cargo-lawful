@@ -6,7 +6,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 mkdir -p ci-out
-export PATH="$root:$HOME/.cargo/bin:$HOME/.elan/bin:$PATH"
+export PATH="$root/target/release:$HOME/.cargo/bin:$HOME/.elan/bin:$PATH"
 release() { sed -n 's/^release = "\(.*\)"/\1/p' "tests/$1/lawful.toml"; }
 
 case "${1:?usage: ci.sh aeneas}" in
@@ -14,8 +14,8 @@ aeneas)
   # Mathlib and the Lean build need more disk than the runner leaves free.
   sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
   sh install.sh "$(release aeneas)"
-  python3 -m unittest discover -s tests -v
-  (cd lint/diff && cargo test --locked)
+  cargo build --release --locked
+  cargo test --locked
   ;;
 *)
   echo "unknown job $1" >&2

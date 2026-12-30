@@ -1,7 +1,8 @@
 # Requirements
 
-Python 3.11+ on Unix, Git, the workspace's Rust toolchain, and elan with the Lean version in
-`lean/lean-toolchain`. The rest is installed by
+A Rust toolchain to build `cargo-lawful` (`cargo install --path .` or `cargo build --release`),
+Git, the workspace's Rust toolchain, and elan with the Lean version in `lean/lean-toolchain`. The
+rest is installed by
 
 ```sh
 sh install.sh <release>      # the release that lawful.toml names, such as build-adc5eea
