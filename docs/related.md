@@ -53,6 +53,14 @@ in Lean against Rust bodies extracted by Charon and Aeneas. It would retain Veru
 * `--transitive`: check the lawful implementations of the dependencies that a package reaches as
   well, by starting Charon from every implementation of a lawful trait in the translation.
   Rustdoc of the workspace does not show them, so each workspace proves its own implementations.
+* Include first: `init` derives an assumption (`-abstract-externals`) for every opaque function
+  that a trait law reaches, and [`reduce`](audit.md#reduce) then tells which of them the
+  extraction does without. `init` could try each include itself, greedily, and assume only what
+  does not extract or what leaves opaque code of the same tier: a workspace would start with the
+  assumptions that `reduce` ends with, and with more to prove.
+* `reduce` tries one option at a time. Two options that only go together stay; a pass that takes
+  each positive option and tries the rest again would find them. The repairs of an extraction
+  (`--opaque`, `--hide-traits`) take the first pattern that works, not the narrowest.
 * Fewer assumptions: drop from `-abstract-externals` the functions that only calls no input
   reaches make, and assume of each function that it returns on the inputs the trait laws give it
   rather than on every input (a change to `#check_lawful`).

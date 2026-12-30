@@ -20,7 +20,8 @@ from those above it in this list:
 | `derive` | The options that repair an extraction, and the assumptions that `init` derives. |
 | `scaffold` | The templates of missing lawful implementations. |
 | `steps` | The pipeline: `track-laws`, `extract`, `prove`, `check`, `status`. |
-| `initialize`, `auditing`, `changes`, `linters` | The commands `init`, `audit`, `impact` and `probe`, `lint`. |
+| `initialize`, `auditing`, `reducing`, `changes`, `linters` | The commands `init`, `audit`, `reduce`, `impact` and `probe`, `lint`. |
+| `assumptions` | The options that assume something, and the tier of each. |
 | `cli` | The command line: one subcommand per command. |
 
 The scripts in `audit/` and `lint/` run as their own processes on the workspace. The

@@ -28,6 +28,8 @@
 * `prove` builds the proofs against the fresh extraction ([What Lean checks](trust.md#what-lean-checks)).
 * `audit` exports a [trusted-code audit report](audit.md#audit) for each selected crate from a current extraction,
   with how each law is [linked to production](audit.md#link-to-production).
+* `reduce` tells which [assumptions the extraction does without](audit.md#reduce), by a trial
+  extraction for each, and what that would leave opaque.
 * `lint` runs the [linters](audit.md#linters).
 * `status` reports whether the extraction and the proofs are current.
 * `check` runs `track-laws`, `extract` and `prove` in order. A package or part that does not extract,

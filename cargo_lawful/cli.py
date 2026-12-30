@@ -15,6 +15,7 @@ from .models import resolve, with_models
 from .steps import own, pipeline, proofs_dir
 from .initialize import init
 from .auditing import audit
+from .reducing import reduce
 from .changes import impact, probe
 from .linters import lint
 
@@ -82,6 +83,17 @@ def arguments():
                         "from a call graph that Dylint writes")
     report.add_argument("--only", default="", metavar="PREFIX",
                         help="with --reverse: only the public functions of the files under PREFIX")
+    fewer = commands.add_parser("reduce", parents=[common, part, as_json],
+                                help="tell which options that assume something the extraction does without")
+    fewer.add_argument("--static", action="store_true",
+                       help="only what the traces of the laws tell: no trial extraction")
+    fewer.add_argument("--option", action="append", metavar="TEXT",
+                       help="only the options that hold TEXT; may be repeated")
+    fewer.add_argument("--depth", type=int, default=1, metavar="N",
+                       help="include what a trial leaves opaque of the same tier and try again, "
+                       "N times in all (default: 1)")
+    fewer.add_argument("--timeout", type=int, default=900, metavar="SECONDS",
+                       help="stop a trial extraction after SECONDS (default: 900)")
     linter = commands.add_parser("lint", parents=[common], help="run the linters")
     linter.add_argument("linters", nargs="*", choices=LINTERS, metavar="LINTER",
                         help=f"the linters to run, of {', '.join(LINTERS)}; default: all that "
@@ -214,6 +226,15 @@ def run_audit(args, ws):
         audit(ws.root, ws.out, cfg, ws.metadata, result, args)
 
 
+def run_reduce(args, ws):
+    """cargo lawful reduce: the options that assume something, and which of them can go."""
+    cfg, artifacts = ws.config(args), ws.artifacts(args)
+    with ws.locked():
+        args.law = None
+        result = current_extraction("audit", args, ws, cfg, artifacts, args.part)
+        reduce(ws.root, ws.out, cfg, ws.metadata, artifacts, result, args)
+
+
 def run_steps(args, ws):
     """The steps of the pipeline, and their result as JSON or as one line per thing found or
     checked."""
@@ -239,7 +260,7 @@ def run_steps(args, ws):
 
 
 COMMANDS = dict(lint=run_lint, impact=run_impact, probe=run_probe, init=run_init,
-                audit=run_audit, **{step: run_steps for step in STEPS})
+                audit=run_audit, reduce=run_reduce, **{step: run_steps for step in STEPS})
 
 
 def main(argv=None):

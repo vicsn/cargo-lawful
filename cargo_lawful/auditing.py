@@ -92,6 +92,15 @@ def model_sources(root, cfg):
     return sources
 
 
+def workspace_crates(metadata):
+    """The crates of the workspace, by the names that Rust paths give them: what an assumption
+    about target code is about."""
+    members = set(metadata["workspace_members"])
+    return sorted({target["name"].replace("-", "_") for package in metadata["packages"]
+                   if package["id"] in members for target in package["targets"]
+                   if {"lib", "rlib", "proc-macro"} & set(target["kind"])})
+
+
 def revision(root):
     """The commit of the workspace, if Git knows one."""
     try:
@@ -158,6 +167,7 @@ def audit(root, out, cfg, metadata, result, args):
     inputs = dest / "input.json"
     save(inputs, dict(
         workspace_root=str(root),
+        workspace_crates=workspace_crates(metadata),
         git_rev=revision(root),
         cargo_lawful_version=VERSION,
         release=cfg["release"],

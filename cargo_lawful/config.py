@@ -12,7 +12,7 @@ CHECKER = BUNDLE / "lean"
 CONFIG = "lawful.toml"
 # The version of cargo lawful, which lawful.toml must name: a workspace states the version whose
 # behavior its configuration and proofs expect.
-VERSION = "0.39.0"
+VERSION = "0.40.0"
 KEYS = {"version", "release", "charon", "aeneas", "features", "models",
         "lean-models", "package", "artifacts", "coverage", "lint"}
 # What a table [package.<name>] may set for one package: options added to the workspace's, and
@@ -34,6 +34,8 @@ REPORT_KEYS = {"coverage", "lint"}
 LINTERS = ("layout", "diff")
 # What ends the name of the entry that probe extracts, beside the entry of its package or part.
 PROBE = "@probe"
+# The name of the extraction that cargo lawful reduce tries beside that of a package.
+REDUCE = "@reduce"
 # The options every extraction needs: the checker's prelude names the result monad, and production
 # implements standard library traits whose Lean models have only some of the methods.
 AENEAS = ["-backend", "lean", "-split-files", "-loops-to-rec",
@@ -188,7 +190,7 @@ def package_cfg(cfg, name):
     """The configuration of one package, or of its part <name>.<part>: the options of Charon and
     Aeneas of the workspace and of its table [package.<name>] or [package.<name>.part.<part>],
     the features of the package's table or else of the workspace, and whether to silence tracing."""
-    name, _, part = name.removesuffix(PROBE).partition(".")
+    name, _, part = name.partition("@")[0].partition(".")
     table = cfg["package"].get(name, {})
     if part:
         table = dict(table, charon=[], aeneas=[]) | table["part"][part]

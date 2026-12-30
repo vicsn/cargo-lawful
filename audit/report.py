@@ -22,24 +22,11 @@ sys.dont_write_bytecode = True
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR / "audit"))
 sys.path.insert(1, str(ROOT_DIR))
+from cargo_lawful.assumptions import (classify_options, pattern_to_regex,  # noqa: E402
+                                      match_external_pattern, tier_of, TIER_NAMES, TIERS)
 from cargo_lawful.patterns import pattern_elements  # noqa: E402
 from roles import ROLES, is_lawful, repo_path, role  # noqa: E402
 from links import Crate as PublicCrate, crate_of, frontier, link, models_run, read_policy, strip  # noqa: E402
-
-# Charon options that assume nothing (outside of type --opaque and stdlib --include, handled apart).
-SOUND_CHARON_PREFIXES = (
-    "--opaque=",
-    "--include=",
-    "--hide-traits=",
-    "--dissolve-traits=",
-    "--remove-unused-clauses-of=",
-    "--duplicate-defaulted-methods",
-    "--monomorphize-mut",
-    "--keep-called-closures",
-    "--mir=",
-)
-STD_PREFIXES = ("core::", "alloc::", "std::")
-
 
 def parse_model_path(file):
     """If `file` is a rewritten model path `/models/<crate>/<rel>`, return (crate, rel)."""
@@ -49,43 +36,6 @@ def parse_model_path(file):
         if crate and rel:
             return crate, rel
     return None
-
-
-def pattern_to_regex(pattern):
-    """Turn a Charon/Aeneas name pattern (`_`, `*`, `{impl ...}`) into a regex on Rust paths."""
-    regex = []
-    for part in pattern_elements(pattern):
-        if part == "*":
-            regex.append(".*")
-            break
-        if part == "_" or part.startswith("{"):
-            regex.append(r"[^:]+(?:\{[^}]*\})?")
-        else:
-            regex.append(re.escape(part.split("<")[0]) + r"(?:<[^>]*>)?")
-    return re.compile("^" + "::".join(regex) + "(?:::|$)")
-
-
-def match_external_pattern(field, rust_doc, patterns):
-    """Match an Aeneas Externals field name (or its doc Rust path) to a -abstract-externals pattern."""
-    if rust_doc:
-        stripped = "::".join(strip(rust_doc))
-        for pat in patterns:
-            if pattern_to_regex(pat).match(stripped):
-                return pat
-    field_tokens = [t.lower() for t in re.split(r"[^A-Za-z0-9]+", field) if t and not t.isdigit()]
-    best = None
-    best_score = 0
-    for pat in patterns:
-        pat_tokens = [t.lower() for t in re.split(r"[^A-Za-z0-9]+", pat) if t and t != "_"]
-        if not pat_tokens:
-            continue
-        if pat_tokens[-1] not in field_tokens:
-            continue
-        score = sum(1 for t in pat_tokens if t in field_tokens)
-        if score > best_score:
-            best_score = score
-            best = pat
-    return best
 
 
 def extract_toml_comments(config_path):
@@ -169,70 +119,6 @@ def parse_audit_tsv(path, module):
                 "hi": int(hi),
             })
     return items
-
-
-def classify_options(entry):
-    """Classify package/part Charon and Aeneas options into assuming vs non-assuming."""
-    assumptions = []
-    explicit_opaque = []
-    abstract_externals = []
-
-    if entry.get("silence_tracing"):
-        assumptions.append({
-            "kind": "silence-tracing",
-            "option": "silence-tracing = true",
-            "assumption": "logging, and computing what is logged, changes nothing that a law observes",
-        })
-
-    for opt in entry.get("charon", []):
-        if opt.startswith("--opaque="):
-            explicit_opaque.append(opt.split("=", 1)[1])
-        elif opt.startswith("--inline="):
-            pat = opt.split("=", 1)[1]
-            note = ("implementations that override a provided trait method do the same; "
-                    "for stdlib items, specializations match the generic body")
-            assumptions.append({"kind": "charon-inline", "option": opt, "pattern": pat, "assumption": note})
-        elif opt.startswith("--inline-mut=") or opt == "--inline-mut-closures":
-            pat = opt.split("=", 1)[1] if "=" in opt else ""
-            if not pat or pat.startswith(STD_PREFIXES):
-                assumptions.append({
-                    "kind": "charon-inline-mut",
-                    "option": opt,
-                    "pattern": pat,
-                    "assumption": "for stdlib items, specializations match the generic body",
-                })
-        elif opt.startswith("--include="):
-            pat = opt.split("=", 1)[1]
-            if pat.startswith(STD_PREFIXES):
-                assumptions.append({
-                    "kind": "charon-std-include",
-                    "option": opt,
-                    "pattern": pat,
-                    "assumption": "specializations of this standard-library item match its generic body",
-                })
-        elif not any(opt.startswith(p) for p in SOUND_CHARON_PREFIXES):
-            assumptions.append({
-                "kind": "charon-other",
-                "option": opt,
-                "assumption": "unclassified Charon option (audit manually)",
-            })
-
-    aeneas = entry.get("aeneas", [])
-    i = 0
-    while i < len(aeneas):
-        opt = aeneas[i]
-        if opt == "-abstract-externals" and i + 1 < len(aeneas):
-            abstract_externals.append(aeneas[i + 1])
-            i += 2
-        else:
-            assumptions.append({
-                "kind": "aeneas-other",
-                "option": opt,
-                "assumption": "unclassified Aeneas option (audit manually)",
-            })
-            i += 1
-
-    return assumptions, explicit_opaque, abstract_externals
 
 
 def llbc_info(llbc_path):
@@ -404,7 +290,8 @@ class Checklist:
     def __init__(self):
         self.lawful = collections.defaultdict(set)
         self.models = collections.defaultdict(lambda: collections.defaultdict(set))
-        self.externals = collections.defaultdict(lambda: {"pattern": None, "comment": None, "laws": set()})
+        self.externals = collections.defaultdict(
+            lambda: {"pattern": None, "comment": None, "tier": None, "laws": set()})
         self.opaque, self.drops, self.lazy = {}, {}, set()
         self.assumptions, self.seen = [], set()
 
@@ -430,15 +317,25 @@ class Checklist:
                  "files": {f: sorted(fns) for f, fns in sorted(fmap.items())}}
                 for mc, fmap in sorted(self.models.items())],
             "abstract_externals": [
-                {"key": k, "pattern": v["pattern"], "comment": v["comment"], "laws": sorted(v["laws"])}
+                {"key": k, "pattern": v["pattern"], "comment": v["comment"], "tier": v["tier"],
+                 "laws": sorted(v["laws"])}
                 for k, v in sorted(self.externals.items())],
             "opaque_types": [
-                {"rust": v["rust"], "lean": v["lean"], "source": v["source"], "laws": sorted(v["laws"])}
+                {"rust": v["rust"], "lean": v["lean"], "source": v["source"], "tier": v["tier"],
+                 "laws": sorted(v["laws"])}
                 for _, v in sorted(self.opaque.items())],
             "verified_drops": [self.drops[k] for k in sorted(self.drops)],
             "lazy_globals": sorted(self.lazy),
             "package_assumptions": self.assumptions,
+            "tiers": self.tiers(),
         }
+
+    def tiers(self):
+        """How many assumptions of the package are about the code of each tier: the abstracted
+        externals and the opaque types that a law reaches, and the options."""
+        held = ([v["tier"] for v in self.externals.values()] + [v["tier"] for v in self.opaque.values()]
+                + [a["tier"] for a in self.assumptions])
+        return {tier: held.count(tier) for tier in TIERS}
 
 
 def short(text):
@@ -493,24 +390,25 @@ def reached_code(module, rec, checklist):
     return lawful, models, item_file, item_lines
 
 
-def externals_used(item_name, rec, patterns, comments, checklist):
+def externals_used(item_name, rec, patterns, comments, checklist, workspace):
     """The abstracted externals that an item uses, each with the -abstract-externals pattern that
     names it and the comment of lawful.toml on that pattern."""
     used = []
     for ext in rec["externals"]:
         pat = match_external_pattern(ext["field"], ext["rust"], patterns)
         comment = comments.get(pat) if pat else None
+        tier = tier_of(pat or ext["rust"] or "", workspace)
         used.append({"field": ext["field"], "rust": ext["rust"] or None, "pattern": pat,
-                     "comment": comment})
+                     "comment": comment, "tier": tier})
         noted = checklist.externals[pat or ext["field"]]
-        noted["pattern"] = pat
+        noted["pattern"], noted["tier"] = pat, tier
         if comment:
             noted["comment"] = comment
         noted["laws"].add(item_name)
     return used
 
 
-def opaque_types_used(item_name, rec, explicit, derived, checklist):
+def opaque_types_used(item_name, rec, explicit, derived, checklist, workspace):
     """The opaque types that an item reaches, each with what made it opaque: an option of
     lawful.toml, a derived option, or that it is external."""
     used = []
@@ -522,7 +420,8 @@ def opaque_types_used(item_name, rec, explicit, derived, checklist):
             src = "derived (derived.json)"
         else:
             src = "external"
-        found = {"rust": ot["rust"] or None, "lean": ot["lean"], "source": src}
+        found = {"rust": ot["rust"] or None, "lean": ot["lean"], "source": src,
+                 "tier": tier_of(target, workspace)}
         used.append(found)
         checklist.opaque.setdefault(ot["rust"] or ot["lean"], {**found, "laws": set()})["laws"].add(item_name)
     return used
@@ -530,9 +429,9 @@ def opaque_types_used(item_name, rec, explicit, derived, checklist):
 
 def analyze_entry(entry, context, checklist):
     """The report of each law and trait law of one entry (a package or a part of one)."""
-    comments, derived_data, model_sources, parsed_traces, links = context
+    comments, derived_data, model_sources, parsed_traces, links, workspace = context
     entry_name = entry["entry"]
-    pkg_assumptions, explicit_opaque, abstract_externals = classify_options(entry)
+    pkg_assumptions, explicit_opaque, abstract_externals = classify_options(entry, workspace)
     derived_opaque = [o.split("=", 1)[1] for o in derived_data.get(entry_name, [])
                       if o.startswith("--opaque=")]
     explicit_re = [pattern_to_regex(p) for p in explicit_opaque]
@@ -561,8 +460,10 @@ def analyze_entry(entry, context, checklist):
                      "versions": model_sources.get(mcrate, unknown)["versions"],
                      "files": sorted_functions(files)}
                     for mcrate, files in sorted(models.items())],
-                "abstract_externals": externals_used(item_name, rec, abstract_externals, comments, checklist),
-                "opaque_types": opaque_types_used(item_name, rec, explicit_re, derived_re, checklist),
+                "abstract_externals": externals_used(item_name, rec, abstract_externals, comments, checklist,
+                                                     workspace),
+                "opaque_types": opaque_types_used(item_name, rec, explicit_re, derived_re, checklist,
+                                                  workspace),
                 "opaque_fns_count": len(rec["opaque_fns"]),
                 "verified_drops": drops_data.get("verified", []),
                 "lazy_globals": lazy_globals,
@@ -590,7 +491,7 @@ def analyze(manifest, links_path=None):
     if links_path:
         save_links(Path(links_path), links, {module for module, _ in law_traces})
     context = (extract_toml_comments(manifest.get("config_path")), load_derived(manifest.get("derived_path")),
-               model_sources, parsed_traces, links)
+               model_sources, parsed_traces, links, set(manifest.get("workspace_crates", [])))
     packages = []
     for pkg in manifest["packages"]:
         checklist = Checklist()
@@ -655,6 +556,13 @@ def render_table(laws):
     return out + [""]
 
 
+def render_tiers(s):
+    """One line: whose code the assumptions of the package are about."""
+    counts = s["tiers"]
+    return ["**Assumptions:** " + ", ".join(f"{counts[tier]} about {TIER_NAMES[tier]}" for tier in TIERS)
+            + ".", ""]
+
+
 def render_shared(s):
     """What holds for every law of the package, whatever the law reaches: the drops and statics
     of the extraction and the options of lawful.toml. It comes first among the laws."""
@@ -662,16 +570,17 @@ def render_shared(s):
            for d in s["verified_drops"]]
     out += [f"- **`LazyLock` / `OnceLock` static (assumed deterministic and effect-free):** `{g}`"
             for g in s["lazy_globals"]]
-    out += [f"- **Option** `{a['option']}` ({a['entry']}): {a['assumption']}" for a in s["package_assumptions"]]
+    out += [f"- **Option** `{a['option']}` ({a['entry']}, about {TIER_NAMES[a['tier']]}): {a['assumption']}"
+            for a in s["package_assumptions"]]
     return ["#### Every law", "", *out, ""] if out else []
 
 
 def by_comment(externals):
     """The abstracted externals of a law, those that share a comment of lawful.toml together:
-    the comment, or none, and their names."""
+    their tier and the comment, or none, and their names."""
     groups = {}
     for ext in externals:
-        groups.setdefault(ext.get("comment"), []).append(ext.get("pattern") or ext["field"])
+        groups.setdefault((ext["tier"], ext.get("comment")), []).append(ext.get("pattern") or ext["field"])
     return groups.items()
 
 
@@ -703,11 +612,13 @@ def render_law(law):
         out.append("- **Third-party crate models:**")
         for mc in law["model_crates"]:
             out += render_functions(f"`{mc['crate']}` / ", mc["files"])
-    for comment, names in by_comment(law["abstract_externals"]):
-        out.append(f"- **`-abstract-externals`:** {code(names)}" + (f" — {comment}" if comment else ""))
+    for (tier, comment), names in by_comment(law["abstract_externals"]):
+        out.append(f"- **`-abstract-externals` (about {TIER_NAMES[tier]}):** {code(names)}"
+                   + (f" — {comment}" if comment else ""))
     if law["opaque_types"]:
         out.append("- **Reachable opaque types (pure-drop assumption):** "
-                   + ", ".join(f"`{ot['rust'] or ot['lean']}` [{ot['source']}]" for ot in law["opaque_types"]))
+                   + ", ".join(f"`{ot['rust'] or ot['lean']}` [{ot['source']}, {TIER_NAMES[ot['tier']]}]"
+                               for ot in law["opaque_types"]))
     return out + [""]
 
 
@@ -719,7 +630,8 @@ def render_markdown(report):
         if not pkg["laws"]:
             out += ["_No laws or lawful trait implementations found._", ""]
             continue
-        out += render_table(pkg["laws"]) + ["### What Each Law Reaches", ""] + render_shared(pkg["summary"])
+        out += render_table(pkg["laws"]) + render_tiers(pkg["summary"])
+        out += ["### What Each Law Reaches", ""] + render_shared(pkg["summary"])
         for law in pkg["laws"]:
             out += render_law(law)
     return "\n".join(out).rstrip() + "\n"

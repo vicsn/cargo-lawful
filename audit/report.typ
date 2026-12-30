@@ -95,28 +95,30 @@
     )
 
     #let s = pkg.summary
+    #let tiers = (target: "target code", dependency: "a dependency", std: "the standard library")
+    #label("Assumptions:") #tiers.pairs().map(((tier, name)) => [#str(s.tiers.at(tier)) about #name]).join(", ")
     #subsection("What each law reaches")
     #let card(rows) = block(width: 100%, fill: panel, stroke: 0.8pt + border, radius: 4pt, inset: 8pt, above: 8pt, breakable: true, listing(rows))
     // What holds for every law, whatever it reaches, comes first and once.
     #let shared = (
       ..s.verified_drops.map(d => field("Verified drop", [#code(d.type) #label("(" + d.entry + ")")])),
       ..s.lazy_globals.map(g => field("Lazy static", code(g))),
-      ..s.package_assumptions.map(a => field("Option", [#code(a.option) #label("(" + a.entry + ")") #linebreak() #a.assumption])),
+      ..s.package_assumptions.map(a => field("Option", [#code(a.option) #label("(" + a.entry + ", about " + tiers.at(a.tier) + ")") #linebreak() #a.assumption])),
     )
     #if shared.len() > 0 {
       card(([#text(size: 9pt, fill: ink, weight: "bold", "Every law")], ..shared))
     }
     #for law in pkg.laws {
       // The abstracted externals that share a comment of lawful.toml stand together.
-      let comments = law.abstract_externals.map(e => e.comment).dedup()
+      let comments = law.abstract_externals.map(e => (e.tier, e.comment)).dedup()
       card((
         [#text(size: 9pt, fill: ink, weight: "bold", law.name) #h(6pt) #location(law)],
         if law.link_to_production != "" { field("Link to production", marked(law.link_to_production)) },
         ..law.assumed_traits.map(t => field("Assumed trait", code(t.trait + "::" + t.trait_law))),
         ..law.lawful_code.pairs().map(((role, files)) => files.map(f => field("Lawful: " + role, [#code(f.file) #linebreak() #items(f.functions)]))).flatten(),
         ..law.model_crates.map(m => m.files.map(f => field("Model of " + m.crate, [#code(f.file) #linebreak() #items(f.functions)]))).flatten(),
-        ..comments.map(c => field("Abstracted", [#law.abstract_externals.filter(e => e.comment == c).map(e => code(if e.pattern != none { e.pattern } else { e.field })).join(", ")#if c != none [ #linebreak() #c]])),
-        ..law.opaque_types.map(t => field("Opaque type", [#code(if t.rust != none { t.rust } else { t.lean }) #label("[" + t.source + "]")])),
+        ..comments.map(((tier, c)) => field("Abstracted", [#law.abstract_externals.filter(e => e.comment == c and e.tier == tier).map(e => code(if e.pattern != none { e.pattern } else { e.field })).join(", ") #label("(about " + tiers.at(tier) + ")")#if c != none [ #linebreak() #c]])),
+        ..law.opaque_types.map(t => field("Opaque type", [#code(if t.rust != none { t.rust } else { t.lean }) #label("[" + t.source + ", " + tiers.at(t.tier) + "]")])),
       ).filter(x => x != none))
     }
   ]

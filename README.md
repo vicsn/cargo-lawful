@@ -42,6 +42,7 @@ CamelCase; `extract` writes one for a package that has none. What cargo lawful d
 | `impact` | Lists the production functions that a change touches, and the laws that reach each. |
 | `probe` | Tells whether one function extracts, before there is a law about it. |
 | `audit` | Exports a report of the trusted code of each crate, and of how each law is linked to production. |
+| `reduce` | Tells which options that assume something the extraction does without, and at what cost. |
 | `lint` | Checks the layout of lawful modules, and that production is that of a baseline. |
 
 `cargo lawful <command> --help` lists the options of a command.
@@ -54,7 +55,7 @@ CamelCase; `extract` writes one for a package that has none. What cargo lawful d
 - [What is trusted, and what is checked](docs/trust.md): the trusted base, and what the Lean checker
   requires of a proof.
 - [Writing the proofs](docs/proving.md): `lawful_auto`, contracts, loops, and a prompt for an agent.
-- [Audit and linters](docs/audit.md): the reports about laws and code.
+- [Audit, reduce and linters](docs/audit.md): the reports about laws, assumptions and code.
 - [The style of lawful modules](docs/style.md): the layout of a lawful module, and how laws, their
   doc comments and their proofs are written.
 - [From a pull request to a law](docs/from-pr-to-law.md): a guide from a change to what is proved of it.

@@ -4,8 +4,11 @@ import contextlib
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
+import threading
+import time
 
 class Session:
     """What the steps of one run share: where the output of the tools goes, and what was already
@@ -21,6 +24,8 @@ class Session:
         # The Charon binaries whose standard library is checked, and the verdicts on drops by
         # package and types: a run extracts a package many times.
         self.sysroots, self.drops = set(), {}
+        # When a tool that still runs is stopped (time.monotonic), or none: a trial of reduce.
+        self.deadline = None
 
 
 session = Session()
@@ -132,7 +137,13 @@ def stream(directory, args, env, progress=None, span=(0.0, 1.0)):
     and its stdout and stderr together."""
     env = quiet_git(args, env)
     process = subprocess.Popen(args, cwd=directory, env=env, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT)
+                               stderr=subprocess.STDOUT, start_new_session=session.deadline is not None)
+    timer = None
+    if session.deadline is not None:
+        # The tool and what it started: Cargo runs the compiler, which runs Charon.
+        timer = threading.Timer(max(0.0, session.deadline - time.monotonic()),
+                                lambda: os.killpg(process.pid, signal.SIGKILL))
+        timer.start()
     chunks, pending = [], ""
     while True:
         chunk = os.read(process.stdout.fileno(), 65536)
@@ -151,6 +162,8 @@ def stream(directory, args, env, progress=None, span=(0.0, 1.0)):
                 if total:
                     progress.update(span[0] + (span[1] - span[0]) * done / total)
     code = process.wait()
+    if timer:
+        timer.cancel()
     output = "".join(chunks)
     record(args, output)
     if progress:

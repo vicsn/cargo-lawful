@@ -79,6 +79,7 @@ aeneas = [
 
         self.manifest = {
             "workspace_root": str(self.root),
+            "workspace_crates": ["demo"],
             "git_rev": "deadbeef",
             "cargo_lawful_version": "0.36.0",
             "release": "build-test",
@@ -179,6 +180,11 @@ aeneas = [
         self.assertIn("### What Each Law Reaches", md)
         # One section: what holds for every law is said once, and an assumption where it is used.
         self.assertNotIn("Checklist", md)
+        # Whose code each assumption is about: the abstracted function of a dependency, two
+        # opaque types of it, and the options, of which one inlines the standard library.
+        self.assertIn("`-abstract-externals` (about a dependency):", md)
+        self.assertIn("(demo, about the standard library)", md)
+        self.assertIn("**Assumptions:** 0 about target code, 4 about a dependency, 2 about the standard library.", md)
         self.assertEqual(md.count("metric_inc returns"), 1)
         self.assertEqual(md.count("silence-tracing = true"), 1)
         self.assertIn("`bytes`", md)

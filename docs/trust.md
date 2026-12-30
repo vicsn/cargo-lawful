@@ -19,6 +19,18 @@ An *assumption* is what an option of `lawful.toml` takes for granted without a p
 marks every option that makes one, mostly `-abstract-externals`. Aeneas already models every function as a
 function of its arguments.
 
+### Tiers
+
+An assumption weighs by whose code it is about. From the heaviest:
+
+1. **Target code**: the crates of the workspace, which the laws are about.
+2. **A dependency**: a crate outside the workspace.
+3. **The standard library**: `core`, `alloc` and `std`.
+
+Trading an assumption for one of a lower tier is a gain: assuming that `to_string` returns is
+less than assuming that the workspace's own verifier does. The [audit](audit.md#audit) names the tier of each
+assumption and counts them, and [`reduce`](audit.md#reduce) judges a change by it.
+
 Everything else needs no review. An item that is neither extracted nor modeled becomes an
 `opaque` constant, of which Lean knows only the type: a trait law that needs more of it fails rather than
 holds by accident. The extraction, the [contracts](proving.md#contracts) and the proofs are checked by Lean

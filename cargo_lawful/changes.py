@@ -20,6 +20,7 @@ from .patterns import (
     shared_options,
     span_of,
 )
+from .assumptions import tier_of
 from .derive import derive_and_extract, opaque_functions
 
 def production_functions(out, directory, paths, cfg):
@@ -368,6 +369,10 @@ def probe(root, out, cfg, metadata, target, selected, part):
     for item in left[:12]:
         status("Opaque", item, "1;33")
     if left:
+        # Whose code a proof would have to assume or include: that of the workspace weighs most.
+        workspace = {p["crate"] for p in packages(root, metadata, None)}
+        own = sum(tier_of(item, workspace) == "target" for item in left)
+        status("Opaque", f"{own} of the workspace, {len(left) - own} of its dependencies", "1;33")
         status("Opaque", (f"and {len(left) - 12} more; " if len(left) > 12 else "") +
                f"a proof that reads what one returns needs its --include, a contract or "
                f"-abstract-externals (all are in {generated / 'FunsExternal.lean'})", "1;33")

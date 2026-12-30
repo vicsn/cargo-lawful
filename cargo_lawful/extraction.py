@@ -192,6 +192,9 @@ def extract(root, out, cfg, package, entry, derived=()):
             "-subdir", f"{lib}/Gen", llbc, progress=progress, span=(0.7, 1.0))
         (out / "aeneas.log").write_text(output)
         generated = stage / lib / "Gen"
+        if code and not (generated / "Types.lean").exists():
+            progress.clear()
+            raise Failure(f"Aeneas failed on {package['name']} (exit {code}) and wrote no extraction", output)
         target = out / "gen" / entry["package"]
         if target.exists():
             shutil.rmtree(target)

@@ -1,4 +1,4 @@
-# Audit and linters
+# Audit, reduce and linters
 
 ## Audit
 
@@ -40,6 +40,10 @@ under `target/lawful/audit`, where `cargo lawful impact` reads them.
   statics in the extraction, and the package/part-level options of `lawful.toml`
   (`silence-tracing = true`, `--inline`, `--inline-mut`, stdlib `--include`, and any
   unclassified options).
+
+Each assumption names its [tier](trust.md#tiers), whose code it is about, and a line under the
+table counts the assumptions of the crate by tier: the abstracted externals and the opaque types
+that a law reaches, and the options.
 
 The JSON report holds the same per law, and for the crate in `summary`.
 
@@ -107,6 +111,52 @@ prefix.
 * **Inlined and stdlib-specialized functions:** Charon `--inline`, `--inline-mut` and stdlib
   `--include` options erase or replace call sites before Lean sees them, so they are reported at
   the package/part level rather than narrowed per law via a pre-inlining MIR call graph.
+
+## Reduce
+
+`cargo lawful reduce` tells which options of `lawful.toml` that assume something the extraction
+does without, and what going without each would cost. It needs a current extraction, tries one
+option at a time in an extraction beside it, proves nothing and changes nothing: `lawful.toml`,
+the extraction and the proofs stay as they are.
+
+```sh
+cargo lawful reduce -p my-crate              # every option of the package that assumes something
+cargo lawful reduce -p my-crate --static     # only what the traces of the laws tell: no trial
+cargo lawful reduce --option verify --depth 2
+```
+
+It takes the options that the audit counts as assumptions: `-abstract-externals`, `--inline`,
+`--inline-mut` of the standard library, `--include` of the standard library, `silence-tracing`,
+the `--opaque` of a type that a law reaches, and the options it does not know. For each it gives
+a verdict:
+
+| Verdict | Meaning |
+| --- | --- |
+| `dead` | No law reaches the function that the option abstracts. Delete it. |
+| `redundant` | The extraction is the same without it. Delete it. |
+| `positive` | The package extracts without it, and what that leaves opaque is code of a lower [tier](trust.md#tiers), or code that another `--opaque` of the package already covers. |
+| `neutral` | It leaves opaque code of the same tier. |
+| `negative` | It leaves opaque code of a higher tier. |
+| `needed` | A law runs what the option gives (an `--include` of the standard library), or the option is one that no trial knows how to do without. |
+| `blocked` | The package does not extract without it, with the reason. |
+
+The first two come from the traces of the laws, as the audit takes them; `--static` stops there.
+The others come from a trial: the package is extracted without the option, with the repairs that
+`extract` makes, and compared with its extraction. An abstracted function is included instead
+(`--include`), so that it has a body. The report then lists what to write instead, how many
+definitions gain a body, what is opaque only now with its tier (the constants without a
+definition, the definitions that lost theirs, and what the repairs left out), the options that
+the repairs added, and the laws whose proofs read a definition that changed: those are to prove
+again. With `--depth N`, a trial that leaves opaque code of the option's tier is tried again with
+that code included, up to N times.
+
+The report ends with the assumptions by tier, now and once every dead, redundant and positive
+option is taken. A positive option is not free: its body is a proof obligation where the
+assumption let the proof stop.
+
+A trial is kept under `target/lawful/reduce` by the source, the options and cargo lawful, so a
+second run only tries what changed. `--timeout` stops a trial that runs too long, which counts as
+blocked. `--json` prints the report as data.
 
 ## Linters
 

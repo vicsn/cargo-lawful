@@ -104,15 +104,17 @@ cargo lawful prove -p <package> --module <File>   # iterate on one proof file; c
 Every function of `lawful::laws` must be proved, or the check of the package fails. A candidate
 that is not proved does not stay in `laws.rs`: keep it as a test in `lawful/tests.rs`, or drop it.
 
-Add no assumption to get a proof through. Where one is needed (`-abstract-externals`, a model of a
-dependency, `--opaque` of a type), write beside it what it assumes and why that holds, and list it
-in the report.
+Add no assumption to get a proof through: include the function and prove through it. Where an
+assumption is needed (`-abstract-externals`, a model of a dependency, `--opaque` of a type),
+because the function does not extract, write beside it what it assumes and why that holds, and
+list it in the report.
 
 ## 6. Finish
 
 ```sh
 cargo lawful check
 cargo lawful audit           # read how each law is linked to production
+cargo lawful reduce -p <package>   # take the dead, redundant and positive options
 cargo lawful lint            # with diff --pr <commit> on a branch that holds the pull request
 ```
 

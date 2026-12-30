@@ -483,6 +483,8 @@ def derive_and_extract(root, out, cfg, package, entry):
                 hints(output)
                 raise Failure(f"{failure}, and no derived option repairs it", output)
             options += list(diagnosis.repairs)
+            # Why each option was derived, for the reports that name it.
+            saved.setdefault("why", {}).setdefault(entry["package"], {}).update(diagnosis.repairs)
             save(path, saved)
             for option in diagnosis.repairs:
                 verb, _, item = option.partition("=")

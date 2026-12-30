@@ -7,7 +7,7 @@ workspace root holds the rest: the [options](#options) that depend on the proofs
 audit.
 
 ```toml
-version = "0.39.0"              # the version of cargo lawful (cargo lawful --version)
+version = "0.40.0"              # the version of cargo lawful (cargo lawful --version)
 artifacts = "verification"      # optional: the directory of the proofs, unless --artifacts names one
 charon = [                      # options of Charon (full crate names)
   "--include=my_codec::decode",
@@ -174,14 +174,16 @@ them with their types), and check that it and what it calls read no hidden state
 `Cell`, randomness, time, I/O) and cannot panic on any input, including overflow, indexing and
 `unwrap`.
 
-Every opaque function on the path of a trait law needs an include or an assumption, and the two pull
-against each other. An include brings in the body with everything it calls, often more opaque
-functions that need the same choice: the `PartialEq` of a block body that compares every
-transaction would bring in the hash and every transaction encoding, so it is assumed instead. An assumption makes the proof shallow but the trait law weaker, and it only says
-that a function returns: a trait law that depends on what a function computes, such as the bounds of a
-header that a decoder returns, needs the include, perhaps with a [contract](proving.md#contracts) on it.
-So include what a trait law depends on and what is small to prove, such as an error conversion whose
-body is `ok source`; assume what is deep and only has to return.
+Every opaque function on the path of a trait law needs an include or an assumption. Include by
+default: an include is a proof obligation, an assumption is something to audit, and fewer
+assumptions is better. An include brings in the body with everything it calls, often more opaque
+functions that need the same choice, and a trait law that depends on what a function computes,
+such as the bounds of a header that a decoder returns, needs the include anyway, perhaps with a
+[contract](proving.md#contracts) on it. Assume only what does not extract, and prefer an
+assumption about code of a lower [tier](trust.md#tiers): one about the standard library to one
+about a dependency, and one about a dependency to one about the workspace's own code.
+[`cargo lawful reduce`](audit.md#reduce) tries each assumption of a workspace, and says which
+the extraction does without and what that leaves opaque.
 
 ### Models of dependencies
 

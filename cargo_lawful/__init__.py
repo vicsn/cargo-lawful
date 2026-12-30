@@ -15,7 +15,9 @@ from .derive import *  # noqa: F401,F403
 from .scaffold import *  # noqa: F401,F403
 from .steps import *  # noqa: F401,F403
 from .initialize import *  # noqa: F401,F403
+from .assumptions import *  # noqa: F401,F403
 from .auditing import *  # noqa: F401,F403
+from .reducing import *  # noqa: F401,F403
 from .changes import *  # noqa: F401,F403
 from .linters import *  # noqa: F401,F403
 from .cli import *  # noqa: F401,F403

@@ -3,12 +3,20 @@
 What each version changed. lawful.toml names the version it is written for, so a workspace
 that moves to a new one reads the entries between the two.
 
-## Unreleased
+## 0.40.0
 
+- `cargo lawful reduce` tells which options that assume something the extraction does without:
+  those that no law reaches, those that change nothing, and those whose removal leaves opaque
+  only code of a lower tier. It tries each in an extraction beside the package's, keeps the
+  trials, and changes nothing.
+- An assumption has a tier, by whose code it is about: target code, a dependency or the
+  standard library. The audit report names the tier of each assumption and counts them per
+  crate (`tier` and `summary.tiers` in the JSON report), and `probe` says how many of the opaque
+  functions are of the workspace.
+- `derived.json` keeps why each option was derived (`why`).
 - The audit report has one section per crate, what each law reaches, instead of a checklist and
   the laws: an assumption stands with the law that uses it, and what holds for every law (drops,
-  statics, options) comes once, first. The Markdown and PDF reports change; the JSON report
-  does not.
+  statics, options) comes once, first.
 
 ## 0.39.0
 

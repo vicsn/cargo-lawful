@@ -103,6 +103,14 @@ class AeneasBackend(unittest.TestCase):
             bad = lawful(root, "audit", "--part", "foo")
             self.assertNotEqual(bad.returncode, 0)
             self.assertIn("unrecognized arguments: --part", bad.stderr)
+            # The fixture assumes nothing, so there is nothing to reduce, and the extraction
+            # and the proofs are still current after the report.
+            result = lawful(root, "reduce")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("0 options that assume something", result.stdout)
+            result = lawful(root, "status")
+            self.assertIn("Extracted yes", result.stderr)
+            self.assertIn("Proved yes", result.stderr)
 
     def test_discovers_the_implementation_and_the_laws(self):
         with workspace_of(FIXTURE) as root:
