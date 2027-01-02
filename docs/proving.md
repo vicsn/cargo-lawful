@@ -57,16 +57,19 @@ spec then assumes `is_valid x ⦃ v => v = true ⦄`. Pre-call `Clone::clone` sn
 `old`-state postconditions) and setup calls before a target call matching the `contract_<target>`
 name are peeled into `m = ok v` hypotheses so `@[step]` attaches directly to the target method.
 For `Lawful*` trait method contracts, `impl_contract_spec% inst contract_method` emits the
-step spec for an implementation, and `LawfulSpec.Conformance.step` / `LawfulSpec.Refines`
-bridge `audit --spec` functional contracts into modular `@[step]` specs and behavioral
-refinement proofs.
+step spec for an implementation. In generic laws over a `Lawful*` trait, any method governed by
+a `contract_<method>` trait law drops its unconditional termination hypothesis and receives the
+preconditioned `contract_<method>` law instead; `contract_spec_of` can instantiate a `@[step]`
+spec from that local hypothesis as well as from a global theorem. `LawfulSpec.Conformance.step`
+and `LawfulSpec.Refines` bridge `audit --spec` functional contracts into modular `@[step]` specs
+and behavioral refinement proofs.
 
 **Limitations of Rust-level method contracts:** Because contracts are plain executable Rust
-functions returning `bool` (using `if !pre { return true; }` / `requires!` and trailing
-postconditions / `ensures!`), they do not support Rust-level quantifiers (`∀`/`∃`), ghost
-state, or inline signature attachment on production functions (unlike Verus or Creusot).
-Quantified properties (existence, unambiguity, behavioral refinement) are stated and proved in
-Lean via `LawfulCheck.Spec`.
+functions returning `bool` (written directly with `if !pre { return true; }` guards or expanded
+by an attribute macro), they do not support Rust-level quantifiers (`∀`/`∃`), ghost state, or
+inline signature attachment on production functions (unlike Verus or Creusot). Quantified
+properties (existence, unambiguity, behavioral refinement) are stated and proved in Lean via
+`LawfulCheck.Spec`.
 
 ## Loops
 

@@ -16,11 +16,13 @@ cargo lawful audit -p my-crate --reverse         # the public functions that rea
 ```
 
 The report also lists each crate's proved `contract_*` method contracts. With `--spec`,
-`cargo lawful audit` verifies each opt-in `[[package.<name>.spec]]` entry in `lawful.toml`
-(deriving `module` as `<Lib>.Specs` and `domain` / `run` / `allows` from the law's direct
-calls), checks the five specification properties (non-vacuity, domain coverage, existence,
-unambiguity, conformance) and non-circularity in Lean (`LawfulCheck.Spec`), and notes the result
-in the audit report.
+`cargo lawful audit` verifies each opt-in functional specification declared either in
+`lawful.toml` (`[[package.<name>.spec]]`) or via a rustdoc marker
+(`#[doc = "lawful:spec <full|projected> ..."]`, e.g. emitted by a `#[contract]` macro). It
+derives `module` as `<Lib>.Specs` and `domain` / `run` / `allows` from the law's direct calls,
+checks the five specification properties (non-vacuity, domain coverage, existence, unambiguity,
+conformance) and non-circularity in Lean (`LawfulCheck.Spec`), and notes the result in the audit
+report.
 
 The PDF needs [Typst](https://github.com/typst/typst) on `PATH`; its template is `audit/report.typ`,
 which reads the JSON report. In the lists of what a law reaches, a function is named by its name, a
