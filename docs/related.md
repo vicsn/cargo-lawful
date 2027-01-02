@@ -27,7 +27,8 @@ The laws of this table are those of a trait.
   cargo-lawful states them without new syntax via naming-convention `contract_*` functions
   (supporting chained preconditions, pre-call `clone`/setup snapshots, and modular `@[step]`
   specs), `Lawful*` trait method contracts (`impl_contract_spec%`), behavioral refinement
-  (`LawfulSpec.Refines`), and optional 5-check completeness (`audit --spec`).
+  (`LawfulSpec.Refines`), and optional 5-check completeness (`audit --spec`), without
+  Rust-level quantifiers (`∀`/`∃`), ghost state, or inline signature attachment.
 - **Custom laws** let authors state a property across calls that each implementation
   must prove, such as [toggling twice restores the original value](../tests/aeneas/parent/src/lib.rs).
 - **Native laws** let Rust tests run the same law as a predicate.

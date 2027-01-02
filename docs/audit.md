@@ -111,6 +111,10 @@ prefix.
 
 ### Limitations
 
+* **Method-spec expressiveness in Rust:** Executable `contract_*` method specs have no
+  Rust-level quantifiers (`∀`/`∃`), ghost state, or inline signature attachment on production
+  functions; quantified spec-completeness checks and behavioral refinement live in Lean
+  (`LawfulCheck.Spec`).
 * **Production `cfg(lawful)` and `silence-tracing` call sites:** `audit` reports
   `silence-tracing = true` at the package level, and does not scan production files for
   `#[cfg(lawful)]` / `#[cfg(not(lawful))]` branches or individual `tracing::` macro call sites.

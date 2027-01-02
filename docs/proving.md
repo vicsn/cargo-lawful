@@ -61,6 +61,13 @@ step spec for an implementation, and `LawfulSpec.Conformance.step` / `LawfulSpec
 bridge `audit --spec` functional contracts into modular `@[step]` specs and behavioral
 refinement proofs.
 
+**Limitations of Rust-level method contracts:** Because contracts are plain executable Rust
+functions returning `bool` (using `if !pre { return true; }` / `requires!` and trailing
+postconditions / `ensures!`), they do not support Rust-level quantifiers (`∀`/`∃`), ghost
+state, or inline signature attachment on production functions (unlike Verus or Creusot).
+Quantified properties (existence, unambiguity, behavioral refinement) are stated and proved in
+Lean via `LawfulCheck.Spec`.
+
 ## Loops
 
 Aeneas extracts a loop as a function of its own that calls itself. Where a program calls such a
