@@ -709,6 +709,103 @@ pub fn contract_paths(out: &Path, package: &Value) -> Result<Vec<String>> {
     Ok(found)
 }
 
+/// Functional specifications declared via `#[doc = "lawful:spec <mode>"]` (emitted by
+/// `#[contract(spec = "full" | "projected" | "none", ...)]`).
+pub fn doc_specs(out: &Path, package: &Value) -> Result<Vec<crate::specs::SpecConfig>> {
+    let crate_name = package["crate"].as_str().unwrap_or("");
+    let cargo_name = package["cargo"].as_str().unwrap_or(crate_name);
+    let doc_path = out.join("cargo/doc").join(format!("{crate_name}.json"));
+    if !doc_path.is_file() {
+        return Ok(Vec::new());
+    }
+    let doc: Value = serde_json::from_slice(&fs::read(doc_path)?)?;
+    let mut found = Vec::new();
+
+    fn walk(
+        doc: &Value,
+        cargo_name: &str,
+        module_id: &Value,
+        path: &mut Vec<String>,
+        found: &mut Vec<crate::specs::SpecConfig>,
+    ) {
+        let Some(key) = id_key(module_id) else {
+            return;
+        };
+        let Some(module) = doc["index"].get(&key) else {
+            return;
+        };
+        for child_id in module
+            .pointer("/inner/module/items")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+        {
+            let Some(ck) = id_key(child_id) else {
+                continue;
+            };
+            let Some(child) = doc["index"].get(&ck) else {
+                continue;
+            };
+            if child["crate_id"].as_u64() != Some(0) {
+                continue;
+            }
+            let Some(inner) = child.get("inner").and_then(|v| v.as_object()) else {
+                continue;
+            };
+            let Some(name) = child["name"].as_str() else {
+                continue;
+            };
+            if inner.contains_key("module") {
+                path.push(name.to_string());
+                walk(doc, cargo_name, child_id, path, found);
+                path.pop();
+            } else if inner.contains_key("function")
+                && let Some(docs) = child["docs"].as_str()
+            {
+                for line in docs.lines().map(str::trim) {
+                    if let Some(rest) = line.strip_prefix("lawful:spec ") {
+                        let mode = rest.split_whitespace().next().unwrap_or("").trim();
+                        if !matches!(mode, "full" | "projected" | "none") {
+                            continue;
+                        }
+                        let base = name.strip_prefix("contract_").unwrap_or(name);
+                        let lean_mod = path.join(".");
+                        let mut law_name: Option<String> = None;
+                        for tok in rest.split_whitespace().skip(1) {
+                            if let Some(l) = tok.strip_prefix("law=") {
+                                law_name = Some(l.to_string());
+                            }
+                        }
+                        let label = law_name.as_deref().unwrap_or(name);
+                        found.push(crate::specs::SpecConfig {
+                            id: format!("{cargo_name}::{label}"),
+                            package: cargo_name.to_string(),
+                            law: law_name.or_else(|| Some(name.to_string())),
+                            function: None,
+                            module: None,
+                            domain: Some(format!("{lean_mod}.{base}_domain")),
+                            run: Some(format!("{lean_mod}.{base}_run")),
+                            allows: Some(vec![format!("{lean_mod}.{base}_allows")]),
+                            guards: None,
+                            same: None,
+                            same_expr: None,
+                            valid_expr: None,
+                            trigger: None,
+                            unambiguity: mode.to_string(),
+                            proofs: std::collections::BTreeMap::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    let mut path = vec![crate_name.to_string()];
+    walk(&doc, cargo_name, &doc["root"], &mut path, &mut found);
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(found)
+}
+
 /// The laws of a package by module: the functions returning `bool` directly in each of its
 /// modules whose path ends with `module` (`lawful::laws`), which `#check_laws` requires to be all
 /// laws. With the traits that they assume.

@@ -472,17 +472,26 @@ pub fn audit(
         let sorry_or_err = Regex::new(r"(?m)declaration uses .sorry|^error:").unwrap();
         for entry in &entries {
             let cargo_name = entry["cargo"].as_str().unwrap_or("");
-            let Some(pkg_tbl) = cfg.package.get(cargo_name) else {
-                continue;
-            };
-            if pkg_tbl.spec.is_empty() {
+            let mut combined_specs = crate::rustdoc::doc_specs(out, entry)?;
+            let mut seen_ids: HashSet<String> =
+                combined_specs.iter().map(|s| s.id.clone()).collect();
+            if let Some(pkg_tbl) = cfg.package.get(cargo_name) {
+                for sp in &pkg_tbl.spec {
+                    if seen_ids.contains(&sp.id) {
+                        combined_specs.retain(|existing| existing.id != sp.id);
+                    }
+                    seen_ids.insert(sp.id.clone());
+                    combined_specs.push(sp.clone());
+                }
+            }
+            if combined_specs.is_empty() {
                 continue;
             }
             let lib = entry["lib"].as_str().unwrap_or("");
             let pkg_name = entry["package"].as_str().unwrap_or("");
             let traces_for_pkg = of_laws.get(pkg_name).map(Vec::as_slice).unwrap_or(&[]);
-            let mut resolved_specs = Vec::with_capacity(pkg_tbl.spec.len());
-            for sp in &pkg_tbl.spec {
+            let mut resolved_specs = Vec::with_capacity(combined_specs.len());
+            for sp in &combined_specs {
                 resolved_specs.push(resolve_spec(sp, lib, traces_for_pkg)?);
             }
 

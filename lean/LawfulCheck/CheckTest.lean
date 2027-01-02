@@ -102,4 +102,42 @@ of CheckTest.assumed
 #guard_msgs in
 #check_laws CheckTest.assumed
 
+/-- A `Lawful*` trait with a partial method `pop` governed by `contract_pop`:
+generic callers get `is_empty` returns and the preconditioned `contract_pop` law,
+and do NOT get unconditional `pop` termination. -/
+structure LawfulStack (S : Type) where
+  is_empty : S → Result Bool
+  pop : S → Result Nat
+  contract_pop : S → Result Bool
+
+def LawfulStack.contract_pop.default {S : Type} (inst : LawfulStack S) (s : S) : Result Bool := do
+  let b ← inst.is_empty s
+  if b then ok true else do
+    let _ ← inst.pop s
+    ok true
+
+namespace lawful_contract
+
+def law {S : Type} (inst : LawfulStack S) (s : S) : Result Bool :=
+  LawfulStack.contract_pop.default inst s
+
+/-- `pop` has no unconditional returns hypothesis; only `is_empty` and `contract_pop` are granted. -/
+example : (law% law) = ∀ {S : Type} (inst : LawfulStack S) (s : S),
+    (∀ a, inst.is_empty a ⦃ _ => True ⦄) →
+    (∀ a, LawfulStack.contract_pop.default inst a = ok true) →
+    law inst s = ok true := rfl
+
+theorem law.holds : law% law := by
+  intro S inst s _ hpop
+  exact hpop s
+
+end lawful_contract
+
+/--
+info: checked the laws [law]
+of CheckTest.lawful_contract
+-/
+#guard_msgs in
+#check_laws CheckTest.lawful_contract
+
 end CheckTest

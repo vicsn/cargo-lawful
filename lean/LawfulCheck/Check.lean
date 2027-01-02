@@ -101,24 +101,54 @@ def trait_laws (T : Name) : MetaM (Array Name) := do
     forallTelescope default.type fun _ body =>
       return (← resultOf? body) == some (Lean.mkConst ``Bool)
 
+/-- The `contract_*` method-contract trait laws of `T`. -/
+def contractTraitLaws (T : Name) : MetaM (Array Name) := do
+  return (← trait_laws T).filter fun n =>
+    match n with
+    | .str _ s => s.startsWith "contract_"
+    | _ => false
+
+/-- Whether `field` is governed by one of `contractLaws` (e.g. `pop` governed by `contract_pop`
+or `contract_pop_nonempty`), or is itself a `contract_*` trait law. -/
+def isGovernedByContract (contractLaws : Array Name) (field : Name) : Bool :=
+  if contractLaws.contains field then true
+  else match field with
+    | .str _ fname =>
+      contractLaws.any fun cl =>
+        match cl with
+        | .str _ cname =>
+          if cname.startsWith "contract_" then
+            let suffix := (cname.drop 9).toString
+            fname == suffix || suffix.startsWith (fname ++ "_")
+          else false
+        | _ => false
+    | _ => false
+
 mutual
 
 /-- For an argument `x` whose type is a structure: for each field that is a function into
 `Result`, the hypothesis that it returns `ok` on every input, stated as the spec
 `∀ inputs, f inputs ⦃ _ => True ⦄`, and the same for each field that is itself a structure (the
 implementation of a parent or associated trait). With `constants`, only for the fields without
-inputs. If the structure is an assumed trait, its trait laws instead, and its constants. -/
+inputs. If the structure is an assumed trait, its trait laws instead, and its constants. If the
+structure is a `Lawful*` trait with `contract_*` trait laws, any method governed by a
+`contract_*` drops its unconditional returns hypothesis and receives the preconditioned
+`contract_*` trait law instead. -/
 partial def returns (x : Expr) (constants := false) : MetaM (Array Expr) := do
   let .const S _ := (← whnfR (← inferType x)).getAppFn | return #[]
   let env ← getEnv
   unless isStructure env S do return #[]
   let assumed := isAssumedName env S
+  let lawful := isLawfulName env S
+  let contractLaws ← if lawful && !constants then contractTraitLaws S else pure #[]
   let mut hyps := #[]
   for field in getStructureFields env S do
     let f ← mkProjection x field
     let hyp? ← forallTelescope (← inferType f) fun inputs body => do
       let some α ← resultOf? body | return none
       if (constants || assumed) && !inputs.isEmpty then return some none
+      if lawful && !constants && !inputs.isEmpty && isGovernedByContract contractLaws field then
+        return some none
       let post := mkLambda `_ .default α (mkConst ``True)
       return some (some (← mkForallFVars inputs
         (← mkAppOptM ``Aeneas.Std.WP.spec #[α, mkAppN f inputs, post])))
@@ -129,6 +159,11 @@ partial def returns (x : Expr) (constants := false) : MetaM (Array Expr) := do
   if assumed && !constants then
     for trait_law in ← trait_laws S do
       let run ← mkAppM (S ++ trait_law ++ `default) #[x]
+      hyps := hyps.push (← forallTelescope (← inferType run) fun args _ =>
+        holdsFor args (mkAppN run args))
+  else if lawful && !constants then
+    for contract_law in contractLaws do
+      let run ← mkAppM (S ++ contract_law ++ `default) #[x]
       hyps := hyps.push (← forallTelescope (← inferType run) fun args _ =>
         holdsFor args (mkAppN run args))
   return hyps

@@ -310,10 +310,14 @@ open Lean Elab Tactic Meta in
 Introduces the parameters of `h` in order first (so later snapshot variables of the same type
 cannot shadow original arguments), then peels arbitrary chains of pure preconditions,
 call-computed preconditions, and pre-call snapshot/setup binds. -/
-elab "contract_spec_of " h:ident : tactic => do
-  let hName ← realizeGlobalConstNoOverloadWithInfo h
-  let hInfo ← getConstInfo hName
-  let arity ← forallTelescope hInfo.type fun xs _ => pure xs.size
+elab "contract_spec_of " h:ident : tactic => withMainContext do
+  let hTy ←
+    if let some ldecl := (← getLCtx).findFromUserName? h.getId then
+      pure ldecl.type
+    else
+      let hName ← realizeGlobalConstNoOverloadWithInfo h
+      pure (← getConstInfo hName).type
+  let arity ← forallTelescope hTy fun xs _ => pure xs.size
   let mut argNames : Array (TSyntax `ident) := #[]
   for i in [0:arity] do
     argNames := argNames.push (mkIdent (Name.mkSimple s!"_arg_{i}"))

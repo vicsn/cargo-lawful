@@ -158,6 +158,24 @@ theorem switchInst.contract_flip.holds : lawful% switchInst contract_flip := by
 theorem switchInst.contract_flip.spec : impl_contract_spec% switchInst contract_flip := by
   contract_spec_of switchInst.contract_flip.holds
 
+/-- Generic caller over a `Lawful*` trait with a preconditioned `contract_pop`:
+`contract_spec_of` turns the local trait-contract hypothesis into a WP step spec. -/
+structure LawfulStack (S : Type) where
+  is_empty : S → Result Bool
+  pop : S → Result Nat
+  contract_pop : S → Result Bool
+
+def LawfulStack.contract_pop.default {S : Type} (inst : LawfulStack S) (s : S) : Result Bool := do
+  let b ← inst.is_empty s
+  if b then ok true else do
+    let _ ← inst.pop s
+    ok true
+
+example {S : Type} (inst : LawfulStack S)
+    (hpop : ∀ s, LawfulStack.contract_pop.default inst s = ok true) :
+    ∀ s, inst.is_empty s ⦃ b => b ≠ true ⦄ → inst.pop s ⦃ _ => (ok true : Result Bool) = ok true ⦄ := by
+  contract_spec_of hpop
+
 /--
 info: checked the contracts [ContractTest.contract_chained_pure,
  ContractTest.contract_clone_snapshot,
